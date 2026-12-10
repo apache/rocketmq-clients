@@ -73,8 +73,6 @@ func (lpc *litePushConsumerSettings) applySettingsCommand(settings *v2.Settings)
 		sugarBaseLogger.Warnf("litePushConsumerSettings applySettingsCommand failed")
 		return fmt.Errorf("litePushConsumerSettings applySettingsCommand failed")
 	}
-	// force fifo to true
-	lpc.pushConsumerSettings.isFifo = true
 	// Delegate subscription settings (quota, max topic size) to the manager
 	if lpc.liteSubscriptionManager != nil {
 		lpc.liteSubscriptionManager.sync(settings.GetSubscription())

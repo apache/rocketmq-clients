@@ -392,18 +392,7 @@ func (pc *defaultPushConsumer) Start() error {
 	err := pc.cli.startUp()
 
 	threadPool := NewSimpleThreadPool("MessageConsumption", int(pc.pcOpts.maxCacheMessageCount), int(pc.pcOpts.consumptionThreadCount))
-	if pc.pcSettings.isFifo {
-		if pc.pcSettings.GetClientType() == v2.ClientType_LITE_PUSH_CONSUMER {
-			pc.consumerService = NewLiteFifoConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli, pc.pcOpts.enableFifoConsumeAccelerator)
-			pc.cli.log.Infof("Create Lite FIFO consume service, consumerGroup=%s, clientId=%s, enableFifoConsumeAccelerator=%t", pc.cli.config.ConsumerGroup, pc.cli.clientID, pc.pcOpts.enableFifoConsumeAccelerator)
-		} else {
-			pc.consumerService = NewFiFoConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli, pc.pcOpts.enableFifoConsumeAccelerator)
-			pc.cli.log.Infof("Create FIFO consume service, consumerGroup=%s, clientId=%s, enableFifoConsumeAccelerator=%t", pc.cli.config.ConsumerGroup, pc.cli.clientID, pc.pcOpts.enableFifoConsumeAccelerator)
-		}
-	} else {
-		pc.consumerService = NewStandardConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli)
-		pc.cli.log.Infof("Create standard consume service, consumerGroup=%s, clientId=%s", pc.cli.config.ConsumerGroup, pc.cli.clientID)
-	}
+	pc.consumerService = pc.createConsumeService(threadPool)
 
 	if err == nil {
 		go func() {
@@ -418,6 +407,26 @@ func (pc *defaultPushConsumer) Start() error {
 		return fmt.Errorf("startUp err=%w, shutdown err=%v", err, err2)
 	}
 	return err
+}
+
+// createConsumeService picks the consume service by the client type and the fifo
+// flag pushed by the server, which is already applied once the client starts up.
+func (pc *defaultPushConsumer) createConsumeService(threadPool *simpleThreadPool) ConsumeService {
+	isLite := pc.pcSettings.GetClientType() == v2.ClientType_LITE_PUSH_CONSUMER
+	switch {
+	case isLite && pc.pcSettings.isFifo:
+		pc.cli.log.Infof("Create Lite FIFO consume service, consumerGroup=%s, clientId=%s, enableFifoConsumeAccelerator=%t", pc.cli.config.ConsumerGroup, pc.cli.clientID, pc.pcOpts.enableFifoConsumeAccelerator)
+		return NewLiteFifoConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli, pc.pcOpts.enableFifoConsumeAccelerator)
+	case isLite:
+		pc.cli.log.Infof("Create Lite standard consume service, consumerGroup=%s, clientId=%s", pc.cli.config.ConsumerGroup, pc.cli.clientID)
+		return NewLiteStandardConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli)
+	case pc.pcSettings.isFifo:
+		pc.cli.log.Infof("Create FIFO consume service, consumerGroup=%s, clientId=%s, enableFifoConsumeAccelerator=%t", pc.cli.config.ConsumerGroup, pc.cli.clientID, pc.pcOpts.enableFifoConsumeAccelerator)
+		return NewFiFoConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli, pc.pcOpts.enableFifoConsumeAccelerator)
+	default:
+		pc.cli.log.Infof("Create standard consume service, consumerGroup=%s, clientId=%s", pc.cli.config.ConsumerGroup, pc.cli.clientID)
+		return NewStandardConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli)
+	}
 }
 
 func (pc *defaultPushConsumer) scanAssignments() {
