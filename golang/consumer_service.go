@@ -117,6 +117,7 @@ func (bcs *baseConsumeService) newConsumeTask(clientId string, messageListener M
 
 var _ = ConsumeService(&standardConsumeService{})
 var _ = ConsumeService(&liteFifoConsumeService{})
+var _ = ConsumeService(&liteStandardConsumeService{})
 
 type standardConsumeService struct {
 	baseConsumeService
@@ -298,5 +299,34 @@ func NewLiteFifoConsumeService(clientId string, messageListener MessageListener,
 	return &liteFifoConsumeService{
 		baseConsumeService:           *NewBaseConsumeService(clientId, messageListener, consumptionExecutor, messageInterceptor),
 		enableFifoConsumeAccelerator: enableFifoConsumeAccelerator,
+	}
+}
+
+// liteStandardConsumeService consumes lite messages concurrently, so the order inside a lite topic is not preserved.
+type liteStandardConsumeService struct {
+	baseConsumeService
+}
+
+func (lscs *liteStandardConsumeService) consume(pq ProcessQueue, messageViews []*MessageView) {
+	for _, mv := range messageViews {
+		if mv.isCorrupted() {
+			sugarBaseLogger.Errorf("Message is corrupted for lite standard consumption, prepare to discard it, mq=%s, messageId=%s, clientId=%s", pq.getMessageQueue().String(), mv.GetMessageId(), lscs.clientId)
+			pq.discardMessage(mv)
+			continue
+		}
+		lscs.consumeImmediately(mv, func(result ConsumerResult, err error) {
+			if err != nil {
+				sugarBaseLogger.Errorf("[Bug] Exception raised in consumption callback, clientId=%s", lscs.clientId)
+				return
+			}
+			// Settle through the fifo path to retry locally on failure, avoiding frequent server requests.
+			pq.eraseFifoMessage(mv, result)
+		})
+	}
+}
+
+func NewLiteStandardConsumeService(clientId string, messageListener MessageListener, consumptionExecutor *simpleThreadPool, messageInterceptor MessageInterceptor) *liteStandardConsumeService {
+	return &liteStandardConsumeService{
+		*NewBaseConsumeService(clientId, messageListener, consumptionExecutor, messageInterceptor),
 	}
 }

@@ -65,8 +65,6 @@ var NewLitePushConsumer = func(config *Config, liteConfig *LitePushConsumerConfi
 	if pushConsumer, err := newPushConsumer(config, opts...); err != nil {
 		return nil, err
 	} else {
-		// force fifo
-		pushConsumer.pcSettings.isFifo = true
 		lpcSetting := newLitePushConsumerSettings(pushConsumer.pcSettings, liteConfig.bindTopic, liteConfig.invisibleDuration)
 		pushConsumer.pcSettings.clientType = v2.ClientType_LITE_PUSH_CONSUMER
 		lpcSetting.pushConsumerSettings.clientType = v2.ClientType_LITE_PUSH_CONSUMER
