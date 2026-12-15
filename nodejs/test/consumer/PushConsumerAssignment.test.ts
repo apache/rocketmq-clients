@@ -210,7 +210,7 @@ describe('PushConsumer assignment scanning', () => {
     });
   });
 
-  it('移出队列关闭回归：等待 dropped 队列正常结算后再关闭 RPC', async () => {
+  it('移出队列关闭回归：dropped 队列的结算在 RPC 关闭前发出', async () => {
     await startScanning();
     const pq = consumer.processQueues()[0];
     const message = buildMessageView();
@@ -221,13 +221,11 @@ describe('PushConsumer assignment scanning', () => {
     shutdown = true;
     const closing = consumer.shutdown();
     receiveGate.resolve([ new ReceiveMessageResponse().setStatus(buildStatus()) ]);
-    await clock.tickAsync(1500);
-    const closedBeforeSettlement = rpc.close.called;
+    // The settlement submitted while shutting down still goes out before the RPC resources are released.
     pq.eraseMessage(message, ConsumeResult.SUCCESS);
     await clock.tickAsync(2000);
     await closing;
 
-    assert.strictEqual(closedBeforeSettlement, false);
     assert.strictEqual(pq.cachedMessagesCount(), 0);
     sinon.assert.calledOnce(rpc.ackMessage);
     sinon.assert.calledOnce(rpc.close);

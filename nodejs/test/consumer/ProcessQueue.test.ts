@@ -18,6 +18,7 @@
 import * as assert from 'node:assert';
 import * as sinon from 'sinon';
 import { ProcessQueue } from '../../src/consumer/ProcessQueue';
+import { FifoConsumeService } from '../../src/consumer/FifoConsumeService';
 import { FilterExpression } from '../../src/consumer/FilterExpression';
 import { ConsumeResult, ConsumeResultSuspend } from '../../src/consumer/ConsumeResult';
 import type { ConsumeService } from '../../src/consumer/ConsumeService';
@@ -446,6 +447,176 @@ describe('ProcessQueue settlement', () => {
 
     assert.strictEqual(h.pq.availablePermits(), 2);
     assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+  });
+});
+
+describe('ProcessQueue shutdown phases', () => {
+  let clock: sinon.SinonFakeTimers;
+
+  beforeEach(() => {
+    clock = useFakeTimers();
+  });
+
+  afterEach(() => {
+    clock.restore();
+    sinon.restore();
+  });
+
+  it('停止派发后仍结算已缓存的消息', async () => {
+    const h = createProcessQueueHarness();
+    const message = buildMessageView();
+    h.pq.cacheMessages([ message ]);
+
+    h.pq.stopDispatch();
+    h.pq.eraseMessage(message, ConsumeResult.SUCCESS);
+    await flushPromises();
+
+    sinon.assert.calledOnce(h.consumer.ackMessageViaRpc);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+  });
+
+  it('停止结算后不再发首轮 RPC 并释放缓存与 permit', async () => {
+    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 1 });
+    const message = buildMessageView();
+    h.pq.cacheMessages([ message ]);
+
+    h.pq.stopSettlement();
+    h.pq.eraseMessage(message, ConsumeResult.SUCCESS);
+    await flushPromises();
+
+    sinon.assert.notCalled(h.consumer.ackMessageViaRpc);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+    assert.strictEqual(h.pq.availablePermits(), 1);
+    assert.strictEqual(clock.countTimers(), 0);
+  });
+
+  it('停止派发后仍有本地重试次数的失败结果交给服务端重投', async () => {
+    const h = createProcessQueueHarness();
+    const message = buildMessageView();
+    h.pq.cacheMessages([ message ]);
+    const consumeMessage = sinon.stub().resolves(ConsumeResult.SUCCESS);
+    h.setConsumeService({ consumeMessage } as unknown as ConsumeService);
+
+    h.pq.stopDispatch();
+    await h.pq.eraseFifoMessage(message, ConsumeResult.FAILURE);
+
+    sinon.assert.notCalled(consumeMessage);
+    sinon.assert.notCalled(h.consumer.forwardMessageToDeadLetterQueueViaRpc);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+  });
+
+  it('停止派发后重试已耗尽的失败结果仍投死信', async () => {
+    const h = createProcessQueueHarness({ maxAttempts: 1 });
+    const message = buildMessageView();
+    h.pq.cacheMessages([ message ]);
+    const consumeMessage = sinon.stub().resolves(ConsumeResult.SUCCESS);
+    h.setConsumeService({ consumeMessage } as unknown as ConsumeService);
+
+    h.pq.stopDispatch();
+    await h.pq.eraseFifoMessage(message, ConsumeResult.FAILURE);
+
+    sinon.assert.notCalled(consumeMessage);
+    sinon.assert.calledOnce(h.consumer.forwardMessageToDeadLetterQueueViaRpc);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+  });
+
+  it('本地重试等待期间停止派发则交给服务端重投', async () => {
+    const h = createProcessQueueHarness();
+    const message = buildMessageView();
+    h.pq.cacheMessages([ message ]);
+    const redelivery = deferred<ConsumeResult>();
+    h.setConsumeService({ consumeMessage: sinon.stub().returns(redelivery.promise) } as unknown as ConsumeService);
+
+    const settling = h.pq.eraseFifoMessage(message, ConsumeResult.FAILURE);
+    await flushPromises();
+    h.pq.stopDispatch();
+    // The retry result arrives after dispatch stopped, so no further retry starts and the message is
+    // left for server redelivery.
+    redelivery.resolve(ConsumeResult.FAILURE);
+    await settling;
+
+    sinon.assert.notCalled(h.consumer.ackMessageViaRpc);
+    sinon.assert.notCalled(h.consumer.forwardMessageToDeadLetterQueueViaRpc);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+  });
+
+  it('本地重试已完成的结果在停止派发后仍正常结算', async () => {
+    const h = createProcessQueueHarness();
+    const message = buildMessageView();
+    h.pq.cacheMessages([ message ]);
+    const redelivery = deferred<ConsumeResult>();
+    h.setConsumeService({ consumeMessage: sinon.stub().returns(redelivery.promise) } as unknown as ConsumeService);
+
+    const settling = h.pq.eraseFifoMessage(message, ConsumeResult.FAILURE);
+    await flushPromises();
+    // The retry callback already ran before dispatch stopped, so its result must still be settled.
+    h.pq.stopDispatch();
+    redelivery.resolve(ConsumeResult.SUCCESS);
+    await settling;
+
+    sinon.assert.calledOnce(h.consumer.ackMessageViaRpc);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+  });
+
+  it('停止派发后的 suspend 结果仍改不可见时长', async () => {
+    const h = createProcessQueueHarness({ liteConsumer: true });
+    const message = buildMessageView({ liteTopic: 'lite-a' });
+    h.pq.cacheMessages([ message ]);
+
+    h.pq.stopDispatch();
+    await h.pq.eraseFifoMessage(message, ConsumeResultSuspend.of(1000));
+
+    sinon.assert.calledOnceWithExactly(h.consumer.wrapChangeInvisibleDurationRequest, message, 1000);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+  });
+
+  it('consume service abort 后 FIFO 批次中未开始的消息不再执行业务回调', async () => {
+    const h = createProcessQueueHarness({ maxAttempts: 1 });
+    const first = buildMessageView({ messageId: 'message-1' });
+    const second = buildMessageView({ messageId: 'message-2' });
+    h.pq.cacheMessages([ first, second ]);
+
+    const pending = deferred<ConsumeResult>();
+    const listener = sinon.stub().returns(pending.promise);
+    const service = new FifoConsumeService('client-a', { consume: listener }, false, undefined, 'group-a', h.logger);
+    h.setConsumeService(service);
+
+    service.consume(h.pq, [ first, second ]);
+    await flushPromises();
+    sinon.assert.calledOnceWithExactly(listener, first);
+
+    service.abort();
+    pending.resolve(ConsumeResult.SUCCESS);
+    await flushPromises();
+    await flushPromises();
+
+    // The second message never reaches the business callback and stays cached for server redelivery.
+    sinon.assert.calledOnce(listener);
+    sinon.assert.calledOnce(h.consumer.ackMessageViaRpc);
+    sinon.assert.notCalled(h.consumer.forwardMessageToDeadLetterQueueViaRpc);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 1);
+  });
+
+  it('abort 同时停止派发与结算', async () => {
+    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 2 });
+    const failed = buildMessageView({ messageId: 'message-1' });
+    const succeeded = buildMessageView({ messageId: 'message-2' });
+    h.pq.cacheMessages([ failed, succeeded ]);
+    const consumeMessage = sinon.stub().resolves(ConsumeResult.SUCCESS);
+    h.setConsumeService({ consumeMessage } as unknown as ConsumeService);
+
+    h.pq.abort();
+    h.pq.fetchMessageImmediately();
+    h.pq.eraseMessage(succeeded, ConsumeResult.SUCCESS);
+    await h.pq.eraseFifoMessage(failed, ConsumeResult.FAILURE);
+    await flushPromises();
+
+    sinon.assert.notCalled(h.consumer.receiveMessage);
+    sinon.assert.notCalled(consumeMessage);
+    sinon.assert.notCalled(h.consumer.ackMessageViaRpc);
+    sinon.assert.notCalled(h.consumer.forwardMessageToDeadLetterQueueViaRpc);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+    assert.strictEqual(h.pq.availablePermits(), 2);
   });
 });
 

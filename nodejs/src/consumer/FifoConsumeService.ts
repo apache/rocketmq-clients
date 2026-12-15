@@ -89,6 +89,10 @@ export class FifoConsumeService extends ConsumeService {
    * @return {Promise<void>} Promise that resolves when all messages are consumed
    */
   protected consumeIteratively(pq: ProcessQueue, messageViews: MessageView[], startIndex: number): Promise<void> {
+    if (this.aborted) {
+      // No further business callback may run, so leave the rest of the chain for server redelivery.
+      return Promise.resolve();
+    }
     const next = this.getNextValidMessage(pq, messageViews, startIndex);
     if (!next) {
       return Promise.resolve();
