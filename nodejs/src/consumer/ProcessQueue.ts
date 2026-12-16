@@ -48,7 +48,10 @@ export class ProcessQueue {
   #cachedMessagesBytes = 0;
   #activityTime = Date.now();
   #cacheFullTime = 0;
-  #aborted = false;
+  // No longer cache or dispatch newly received messages; consumption and settlement in flight continue.
+  #dispatchStopped = false;
+  // No longer issue or retry settlement RPCs; cached messages are evicted and left for server redelivery.
+  #settlementStopped = false;
   #inflightReceives = 0;
   // Bounds in-flight messages per queue; mirrors Java ProcessQueueImpl permits.
   readonly #semaphore: Semaphore;
@@ -92,6 +95,22 @@ export class ProcessQueue {
 
   drop(): void {
     this.#dropped = true;
+  }
+
+  /**
+   * Stop caching and dispatching messages that arrive from now on; messages already handed to the
+   * consume service keep being consumed and settled.
+   */
+  stopDispatch(): void {
+    this.#dispatchStopped = true;
+  }
+
+  /**
+   * Stop issuing and retrying settlement RPCs. Called before the client releases its RPC resources,
+   * so a retry can no longer reach the server; settlements already submitted are not awaited.
+   */
+  stopSettlement(): void {
+    this.#settlementStopped = true;
   }
 
   expired(): boolean {
@@ -145,7 +164,7 @@ export class ProcessQueue {
   }
 
   fetchMessageImmediately(): void {
-    if (this.#dropped || this.#aborted) {
+    if (this.#dropped || this.#dispatchStopped) {
       return;
     }
     this.#logger.info('ProcessQueue.fetchMessageImmediately called, mq=%s@%s@%d',
@@ -161,11 +180,11 @@ export class ProcessQueue {
   }
 
   #receiveMessageLater(delay: number, attemptId?: string): void {
-    if (this.#dropped || this.#aborted) {
+    if (this.#dropped || this.#dispatchStopped) {
       return;
     }
     setTimeout(() => {
-      if (this.#dropped || this.#aborted) {
+      if (this.#dropped || this.#dispatchStopped) {
         return;
       }
       this.#receiveMessage(attemptId);
@@ -192,7 +211,7 @@ export class ProcessQueue {
   }
 
   #receiveMessageImmediately(attemptId?: string): void {
-    if (this.#dropped || this.#aborted) {
+    if (this.#dropped || this.#dispatchStopped) {
       return;
     }
     // Apply backpressure: when every consumption permit is in use (i.e. the
@@ -237,8 +256,8 @@ export class ProcessQueue {
   }
 
   #onReceiveMessageResult(messages: MessageView[]): void {
-    // Continue processing fetched messages after drop; after abort, leave them for server redelivery.
-    if (this.#aborted) return;
+    // Continue processing fetched messages after drop; once dispatch stopped, leave them for server redelivery.
+    if (this.#dispatchStopped) return;
     if (messages.length > 0) {
       this.cacheMessages(messages);
       this.#consumer.getConsumeService().consume(this, messages);
@@ -277,14 +296,14 @@ export class ProcessQueue {
     });
   }
 
-  // Log settlement failures and retry at fixed intervals; do not send initial or retry RPCs after abort.
+  // Log settlement failures and retry at fixed intervals; do not send initial or retry RPCs once settlement stopped.
   // forgiveInvalidReceiptHandle stops retrying on INVALID_RECEIPT_HANDLE (ack and
   // change invisible duration only; Java has no such branch for DLQ forwarding).
   async #settleWithRetry(messageView: MessageView, operation: string,
     rpc: () => Promise<{ getStatus(): { toObject(): Status.AsObject } | undefined }>,
     backoffDelay: number, forgiveInvalidReceiptHandle: boolean): Promise<void> {
     let attempt = 1;
-    while (!this.#aborted) {
+    while (!this.#settlementStopped) {
       try {
         const response = await rpc();
         const status = response.getStatus()?.toObject();
@@ -311,9 +330,9 @@ export class ProcessQueue {
         );
       }
       attempt++;
-      if (this.#aborted) return;
+      if (this.#settlementStopped) return;
       await new Promise<void>(resolve => setTimeout(resolve, backoffDelay));
-      if (this.#aborted) return;
+      if (this.#settlementStopped) return;
     }
   }
 
@@ -342,8 +361,9 @@ export class ProcessQueue {
     if (!messageView) {
       return;
     }
-    if (this.#aborted) {
-      // Once aborted, skip local retries and settlement RPCs, but still release the cache permit.
+    if (this.#settlementStopped) {
+      // Settlement can no longer reach the server: skip local retries and settlement RPCs, but still
+      // release the cache permit and leave the message for server redelivery.
       this.#evictCache(messageView);
       return;
     }
@@ -356,6 +376,16 @@ export class ProcessQueue {
     const clientId = this.#clientId;
 
     if (consumeResult === ConsumeResult.FAILURE && attempt < maxAttempts) {
+      if (this.#dispatchStopped) {
+        // No further business callback may run, so the local retry does not apply; leave the message
+        // for server redelivery, mirroring Java rejecting the retry on its shut down consumption executor.
+        this.#logger.info(
+          'Dispatch has been stopped, leave the fifo message for server redelivery, messageId=%s, clientId=%s',
+          messageId, clientId,
+        );
+        this.#evictCache(messageView);
+        return;
+      }
       const nextAttemptDelay = retryPolicy?.getNextAttemptDelay(attempt) ?? 0;
       // Increment delivery attempt before redelivering
       messageView.incrementAndGetDeliveryAttempt();
@@ -458,7 +488,9 @@ export class ProcessQueue {
     return this.#inflightReceives === 0 && this.#cachedMessages.length === 0;
   }
 
+  // Stop dispatching and settling; kept for callers that abandon a queue entirely.
   abort(): void {
-    this.#aborted = true;
+    this.stopDispatch();
+    this.stopSettlement();
   }
 }

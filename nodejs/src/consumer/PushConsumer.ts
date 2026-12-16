@@ -44,9 +44,13 @@ import { Assignment } from './Assignment';
 import { Assignments } from './Assignments';
 import { MessageListener } from './MessageListener';
 import { InflightRequestCountInterceptor } from '../hook';
+import { GeneralMessage, MessageHookPoints, MessageInterceptorContext } from '../hook';
 
 const ASSIGNMENT_SCAN_SCHEDULE_DELAY = 1000;
 const ASSIGNMENT_SCAN_SCHEDULE_PERIOD = 5000;
+// The drain has no timeout, so report what it is still waiting for every few seconds.
+const CONSUMPTION_DRAIN_WARN_INTERVAL = 5000;
+const MAX_PENDING_MESSAGE_IDS_IN_LOG = 32;
 
 export interface PushConsumerOptions extends ConsumerOptions {
   subscriptions: Map<string/* topic */, FilterExpression | string>;
@@ -90,6 +94,9 @@ export class PushConsumer extends Consumer {
   // assignment scan RPC in flight that settles after shutdown) can no longer
   // create process queues and resurrect the receive loop.
   #shuttingDown = false;
+  // Business callbacks in flight; shutdown waits for them without a timeout, mirroring the Java
+  // client awaiting its consumption executor.
+  readonly #pendingConsumption = new Set<MessageView>();
 
   constructor(options: PushConsumerOptions) {
     if (!options.messageListener || typeof options.messageListener.consume !== 'function') {
@@ -189,43 +196,48 @@ export class PushConsumer extends Consumer {
     // Wait for the inflight receive requests to be finished so that fetched messages can still be consumed
     this.logger.info('Waiting for the inflight receive requests to be finished, clientId=%s', this.clientId);
     await this.#waitForInflightReceiveRequestsFinished();
-    // Wait until every cached message has been consumed and settled (acked,
-    // redelivered or discarded), i.e. all consumption chains have quiesced
-    this.logger.info('Waiting for the cached messages to be consumed, clientId=%s', this.clientId);
-    await this.#waitForCachedMessagesConsumed();
-    // Reserve a short buffer for the ack/changeInvisibleDuration callbacks to be sent
-    await this.sleep(1000);
-    // Abort process queues and consume service, no more messages will be received or consumed
+    // Stop dispatching messages that arrive from now on; consumption and settlement in flight continue.
     for (const pq of this.#settlingProcessQueues()) {
-      pq.abort();
+      pq.stopDispatch();
     }
-    this.#processQueueTable.clear();
-    this.#droppedProcessQueues.clear();
+    // No further business callback may run, mirroring the Java client shutting down its consumption executor.
     if (this.#consumeService) {
       this.logger.info('Shutting down consume service, clientId=%s', this.clientId);
       this.#consumeService.abort();
     }
-    await super.shutdown();
+    // Wait until every business callback that already started returned and submitted its settlement
+    this.logger.info('Waiting for the business callbacks to be finished, clientId=%s', this.clientId);
+    await this.#waitForConsumptionFinished();
+    // Reserve a short buffer for the ack/changeInvisibleDuration callbacks to be sent
+    await this.sleep(1000);
+    try {
+      // Stop settlement retries before the RPC resources are released: a retry issued afterwards could
+      // never succeed and would keep spinning against a closed channel.
+      for (const pq of this.#settlingProcessQueues()) {
+        pq.stopSettlement();
+      }
+      await super.shutdown();
+    } finally {
+      this.#processQueueTable.clear();
+      this.#droppedProcessQueues.clear();
+    }
     this.logger.info('Push consumer has been shutdown successfully, clientId=%s', this.clientId);
   }
 
-  async #waitForCachedMessagesConsumed(): Promise<void> {
-    // Every received message is cached before consumption and evicted from
-    // the cache once its consumption chain settles, so empty caches on all
-    // process queues mean consumption has fully quiesced.
-    // Bound the wait with the same timeout as the inflight-receive drain
-    // (request timeout + long-polling timeout) so shutdown cannot hang forever
-    // on a stuck consumption chain.
-    const maxWaitingTime = this.requestTimeoutValue
-      + this.getPushConsumerSettings().getLongPollingTimeout();
-    const endTime = Date.now() + maxWaitingTime;
-    while (this.#settlingProcessQueues().some(pq => pq.cachedMessagesCount() > 0)) {
-      if (Date.now() > endTime) {
-        const remaining = this.#settlingProcessQueues()
-          .reduce((count, pq) => count + pq.cachedMessagesCount(), 0);
-        this.logger.warn('Timeout waiting for the cached messages to be consumed, clientId=%s, '
-          + 'remainingCachedMessages=%d', this.clientId, remaining);
-        return;
+  async #waitForConsumptionFinished(): Promise<void> {
+    // Every business callback leaves the pending set once it returned and submitted its settlement, so
+    // an empty set means consumption has fully quiesced. There is no timeout, mirroring the Java client
+    // awaiting its consumption executor; settlement retries in flight are not awaited.
+    const startTime = Date.now();
+    let lastWarnTime = startTime;
+    while (this.#pendingConsumption.size > 0) {
+      const now = Date.now();
+      if (now - lastWarnTime >= CONSUMPTION_DRAIN_WARN_INTERVAL) {
+        lastWarnTime = now;
+        const pendingMessageIds = Array.from(this.#pendingConsumption, messageView => messageView.messageId);
+        this.logger.warn('Still waiting for the business callbacks to be finished, clientId=%s, elapsed=%dms, '
+          + 'pendingMessages=%d, messageIds=%j', this.clientId, now - startTime, pendingMessageIds.length,
+        pendingMessageIds.slice(0, MAX_PENDING_MESSAGE_IDS_IN_LOG));
       }
       await this.sleep(100);
     }
@@ -281,6 +293,27 @@ export class PushConsumer extends Consumer {
    */
   protected getInflightReceiveRequestCountFromInterceptor(): number {
     return this.#inflightRequestCountInterceptor.getInflightReceiveRequestCount();
+  }
+
+  override doBefore(context: MessageInterceptorContext, generalMessages: GeneralMessage[]) {
+    super.doBefore(context, generalMessages);
+    if (context.getMessageHookPoints() === MessageHookPoints.CONSUME) {
+      for (const message of generalMessages) {
+        this.#pendingConsumption.add(message as MessageView);
+      }
+    }
+  }
+
+  override doAfter(context: MessageInterceptorContext, generalMessages: GeneralMessage[]) {
+    try {
+      super.doAfter(context, generalMessages);
+    } finally {
+      if (context.getMessageHookPoints() === MessageHookPoints.CONSUME) {
+        for (const message of generalMessages) {
+          this.#pendingConsumption.delete(message as MessageView);
+        }
+      }
+    }
   }
 
   protected createConsumeService(): ConsumeService {

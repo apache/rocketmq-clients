@@ -28,7 +28,7 @@ export abstract class ConsumeService {
   readonly #messageListener: MessageListener;
   readonly #messageInterceptor?: MessageInterceptor;
   readonly #consumerGroup?: string;
-  #aborted = false;
+  protected aborted = false;
   #pendingTimers = new Map<NodeJS.Timeout, ResolveConsumeResult>();
 
   constructor(clientId: string, messageListener: MessageListener,
@@ -42,7 +42,7 @@ export abstract class ConsumeService {
   abstract consume(pq: ProcessQueue, messageViews: MessageView[]): void;
 
   async consumeMessage(messageView: MessageView, delay = 0): Promise<ConsumeResult> {
-    if (this.#aborted) {
+    if (this.aborted) {
       return ConsumeResult.FAILURE;
     }
     const task = new ConsumeTask(this.clientId, this.#messageListener, messageView,
@@ -53,7 +53,7 @@ export abstract class ConsumeService {
     return new Promise(resolve => {
       const timer = setTimeout(async () => {
         this.#pendingTimers.delete(timer);
-        if (this.#aborted) {
+        if (this.aborted) {
           resolve(ConsumeResult.FAILURE);
           return;
         }
@@ -72,7 +72,7 @@ export abstract class ConsumeService {
     }
   }
   abort() {
-    this.#aborted = true;
+    this.aborted = true;
     for (const [ timer, resolve ] of this.#pendingTimers) {
       clearTimeout(timer);
       // Settle the waiter as well, otherwise the caller would hang forever.
