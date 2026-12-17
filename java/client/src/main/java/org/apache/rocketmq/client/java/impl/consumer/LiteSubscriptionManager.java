@@ -162,8 +162,17 @@ public class LiteSubscriptionManager {
         }
 
         final SyncLiteSubscriptionRequest request = builder.build();
-        final Duration requestTimeout = consumerImpl.getClientConfiguration().getRequestTimeout();
+        // The broker sends the unsubscribe notification back to the proxy that reported the sync, and only
+        // a proxy holding the telemetry stream can deliver it. Route endpoints always hold a session, so
+        // report to them; without any route endpoint there is no safe target, fail instead of guessing.
         final Set<Endpoints> totalRouteEndpoints = consumerImpl.getTotalRouteEndpoints();
+        if (totalRouteEndpoints.isEmpty()) {
+            log.error("Failed to sync lite subscription because no route endpoint is available, clientId={}, "
+                + "topic={}, group={}", consumerImpl.getClientId(), getBindTopicName(), getConsumerGroupName());
+            return Futures.immediateFailedFuture(
+                new ClientException("no route endpoint is available for lite subscription sync"));
+        }
+        final Duration requestTimeout = consumerImpl.getClientConfiguration().getRequestTimeout();
         List<ListenableFuture<Void>> futures = new ArrayList<>();
         for (Endpoints endpoints : totalRouteEndpoints) {
             final RpcFuture<SyncLiteSubscriptionRequest, SyncLiteSubscriptionResponse> rpcFuture =

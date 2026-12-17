@@ -29,6 +29,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import apache.rocketmq.v2.Code;
+import apache.rocketmq.v2.LiteSubscriptionAction;
 import apache.rocketmq.v2.NotifyUnsubscribeLiteCommand;
 import apache.rocketmq.v2.Settings;
 import apache.rocketmq.v2.Status;
@@ -380,6 +381,20 @@ public class LiteSubscriptionManagerTest {
             any(SyncLiteSubscriptionRequest.class),
             eq(Duration.ofSeconds(30))
         );
+    }
+
+    @Test
+    public void testSyncFailsWhenNoRouteEndpointAvailable() {
+        final LiteSubscriptionManager liteSubscriptionManager = new LiteSubscriptionManager(consumerImpl, bindTopic,
+            group);
+
+        when(consumerImpl.getTotalRouteEndpoints()).thenReturn(Collections.emptySet());
+
+        final ListenableFuture<Void> future = liteSubscriptionManager.syncLiteSubscription(
+            LiteSubscriptionAction.COMPLETE_ADD, Collections.singleton("test-topic"), null);
+
+        assertThatThrownBy(future::get).hasCauseInstanceOf(ClientException.class);
+        verify(clientManager, never()).syncLiteSubscription(any(), any(), any());
     }
 
     @Test
