@@ -16,14 +16,9 @@
  */
 
 /**
- * A counting semaphore used to throttle the number of messages that can be
- * in-flight (fetched but not yet settled) on a single {@link ProcessQueue}.
- *
- * This mirrors the permit model of the Java client's
- * {@code ProcessQueueImpl#acquirePermit()}/{@code releasePermit()}, where the
- * permit count is bounded by {@code consumeConcurrentlyMax} and exhaustion
- * applies backpressure by stopping further message fetches until permits are
- * released (i.e. messages are acked / nacked).
+ * A counting semaphore bounding the business callbacks a consumer runs concurrently, mirroring the
+ * Java client's consumption executor: callers beyond the permit count queue in FIFO order until a
+ * permit is released, and a permit is released as soon as the callback returned.
  */
 export class Semaphore {
   #permits: number;

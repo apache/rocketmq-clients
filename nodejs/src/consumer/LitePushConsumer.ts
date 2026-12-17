@@ -204,18 +204,17 @@ export class LitePushConsumerBuilder {
   /**
    * Set the consumption thread count.
    *
-   * @param consumptionThreadCount - Number of threads for consumption
+   * <p>It bounds the number of business callbacks running concurrently, mirroring the Java client's
+   * consumptionThreadCount; callbacks beyond it queue until one returns.</p>
+   *
+   * @param consumptionThreadCount - Number of concurrent business callbacks
    * @return This builder instance
-   * @throws Error if consumptionThreadCount is not positive
+   * @throws Error if consumptionThreadCount is not a positive integer
    */
   setConsumptionThreadCount(consumptionThreadCount: number): LitePushConsumerBuilder {
-    if (consumptionThreadCount <= 0) {
-      throw new Error('consumptionThreadCount should be positive');
+    if (!Number.isInteger(consumptionThreadCount) || consumptionThreadCount <= 0) {
+      throw new Error(`consumptionThreadCount should be a positive integer, got ${consumptionThreadCount}`);
     }
-    // Note: Node.js uses a single-threaded event loop model, so this configuration
-    // has no effect on actual consumption concurrency. It is retained solely for
-    // API compatibility with the other clients. Consumption concurrency in Node.js
-    // is naturally managed by the event loop and Promise-based async scheduling.
     this.options.consumptionThreadCount = consumptionThreadCount;
     return this;
   }

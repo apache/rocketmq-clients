@@ -39,8 +39,10 @@ export class LiteFifoConsumeService extends FifoConsumeService {
   readonly #logger: ILogger;
 
   constructor(clientId: string, messageListener: MessageListener, enableFifoConsumeAccelerator?: boolean,
-    messageInterceptor?: MessageInterceptor, consumerGroup?: string, logger?: ILogger) {
-    super(clientId, messageListener, enableFifoConsumeAccelerator, messageInterceptor, consumerGroup, logger);
+    messageInterceptor?: MessageInterceptor, consumerGroup?: string, logger?: ILogger,
+    consumptionThreadCount?: number) {
+    super(clientId, messageListener, enableFifoConsumeAccelerator, messageInterceptor, consumerGroup, logger,
+      consumptionThreadCount);
     this.#logger = logger ?? getDefaultLogger();
   }
 

@@ -34,7 +34,7 @@ export class PushSubscriptionSettings extends Settings {
   #fifo = false;
   #receiveBatchSize = 32;
   #longPollingTimeout = 30000; // ms
-  #consumeConcurrentlyMax = 32; // mirrors Java PushConsumerSettings default
+  #consumptionThreadCount = 20; // mirrors Java consumptionThreadCount default
 
   constructor(
     namespace: string,
@@ -45,7 +45,7 @@ export class PushSubscriptionSettings extends Settings {
     requestTimeout: number,
     subscriptionExpressions: Map<string, FilterExpression>,
     longPollingTimeout?: number,
-    consumeConcurrentlyMax?: number,
+    consumptionThreadCount?: number,
   ) {
     super(namespace, clientId, clientType, accessPoint, requestTimeout);
     this.#group = consumerGroup;
@@ -53,8 +53,11 @@ export class PushSubscriptionSettings extends Settings {
     if (longPollingTimeout !== undefined) {
       this.#longPollingTimeout = longPollingTimeout;
     }
-    if (consumeConcurrentlyMax !== undefined) {
-      this.#consumeConcurrentlyMax = consumeConcurrentlyMax;
+    if (consumptionThreadCount !== undefined) {
+      if (!Number.isInteger(consumptionThreadCount) || consumptionThreadCount <= 0) {
+        throw new Error(`consumptionThreadCount should be a positive integer, got ${consumptionThreadCount}`);
+      }
+      this.#consumptionThreadCount = consumptionThreadCount;
     }
   }
 
@@ -67,13 +70,19 @@ export class PushSubscriptionSettings extends Settings {
   }
 
   /**
-   * Maximum number of messages that may be in-flight (fetched but not yet
-   * settled) per process queue. The Node client previously had no equivalent of
-   * the Java {@code ProcessQueueImpl} permit, so consumption could grow
-   * unbounded; this bounds it and feeds the {@link ProcessQueue} semaphore.
+   * Maximum number of business callbacks running concurrently on the consumer, mirroring the Java
+   * client's {@code consumptionThreadCount}. In Node.js this bounds concurrent async callbacks
+   * rather than OS threads. Callbacks beyond it queue until one returns.
+   */
+  getConsumptionThreadCount(): number {
+    return this.#consumptionThreadCount;
+  }
+
+  /**
+   * @deprecated Use {@link PushSubscriptionSettings#getConsumptionThreadCount} instead.
    */
   getConsumeConcurrentlyMax(): number {
-    return this.#consumeConcurrentlyMax;
+    return this.#consumptionThreadCount;
   }
 
   getLongPollingTimeout(): number {
@@ -115,12 +124,8 @@ export class PushSubscriptionSettings extends Settings {
         this.#longPollingTimeout = longPollingTimeout.getSeconds() * 1000 +
           Math.floor(longPollingTimeout.getNanos() / 1000000);
       }
-      // consumeConcurrentlyMax is absent from the generated proto in this fork;
-      // guard the accessor so we keep the default (32) until the field lands.
-      const consumeConcurrentlyMax = (subscription as { getConsumeConcurrentlyMax?: () => number | null }).getConsumeConcurrentlyMax?.();
-      if (typeof consumeConcurrentlyMax === 'number' && consumeConcurrentlyMax > 0) {
-        this.#consumeConcurrentlyMax = consumeConcurrentlyMax;
-      }
+      // The execution gate is sized once from the constructor option, mirroring the Java client where
+      // consumptionThreadCount comes from the builder only; server settings never resize it.
     }
     const backoffPolicy = settings.getBackoffPolicy();
     if (backoffPolicy) {

@@ -18,7 +18,7 @@
 import * as assert from 'node:assert';
 import { Semaphore } from '../../src/util/Semaphore';
 
-describe('Semaphore (consumption permit primitive)', () => {
+describe('Semaphore (execution gate primitive)', () => {
   it('starts with the configured number of permits', () => {
     const s = new Semaphore(3);
     assert.strictEqual(s.availablePermits, 3);

@@ -90,16 +90,18 @@ export class LitePushConsumerImpl extends PushConsumer implements LitePushConsum
     if (!this.#messageListener) {
       throw new Error('messageListener should not be null');
     }
+    const consumptionThreadCount = this.getPushConsumerSettings().getConsumptionThreadCount();
     if (this.getPushConsumerSettings().isFifo()) {
       this.logger.info(
         'Create lite FIFO consume service, consumerGroup=%s, clientId=%s, enableFifoConsumeAccelerator=%s',
         this.consumerGroup, this.clientId, this.#enableFifoConsumeAccelerator,
       );
       return new LiteFifoConsumeService(this.clientId, this.#messageListener, this.#enableFifoConsumeAccelerator,
-        this, this.consumerGroup, this.logger);
+        this, this.consumerGroup, this.logger, consumptionThreadCount);
     }
     this.logger.info('Create lite standard consume service, consumerGroup=%s, clientId=%s', this.consumerGroup, this.clientId);
-    return new LiteStandardConsumeService(this.clientId, this.#messageListener, this, this.consumerGroup, this.logger);
+    return new LiteStandardConsumeService(this.clientId, this.#messageListener, this, this.consumerGroup, this.logger,
+      consumptionThreadCount);
   }
 
   /**

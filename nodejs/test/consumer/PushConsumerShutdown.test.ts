@@ -19,6 +19,7 @@ import * as assert from 'node:assert';
 import * as sinon from 'sinon';
 import { Assignment as AssignmentPB, ClientType, Subscription } from '../../proto/apache/rocketmq/v2/definition_pb';
 import {
+  AckMessageResponse,
   HeartbeatResponse,
   NotifyClientTerminationResponse,
   QueryAssignmentResponse,
@@ -101,6 +102,64 @@ describe('PushConsumer shutdown drain', () => {
     await clock.tickAsync(10000);
     assert.strictEqual(rpc.ackMessage.callCount, ackCalls);
     assert.strictEqual(clock.countTimers(), 0);
+  });
+
+  it('drains a message queued for a permit before closing', async () => {
+    const first = deferred<ConsumeResult>();
+    const listener = sinon.stub();
+    listener.onFirstCall().returns(first.promise);
+    listener.onSecondCall().resolves(ConsumeResult.SUCCESS);
+    const consumer = new PushConsumer({
+      endpoints: '127.0.0.1:8081',
+      namespace: '',
+      consumerGroup: 'group-a',
+      subscriptions: new Map([[ 'topic-a', '*' ]]),
+      messageListener: { consume: listener },
+      logger: createSilentLogger(),
+      consumptionThreadCount: 1,
+    });
+    const rpc = installFakeRpcClientManager(consumer);
+    rpc.queryRoute.resolves(new QueryRouteResponse().setStatus(buildStatus())
+      .setMessageQueuesList(route.messageQueues.map(mq => mq.toProtobuf())));
+    rpc.telemetry.callsFake(() => new FakeTelemetryStream().asGrpcStream());
+    rpc.heartbeat.resolves(new HeartbeatResponse().setStatus(buildStatus()));
+    rpc.notifyClientTermination.resolves(new NotifyClientTerminationResponse().setStatus(buildStatus()));
+    const assignment = new QueryAssignmentResponse().setStatus(buildStatus());
+    assignment.addAssignments(new AssignmentPB().setMessageQueue(route.messageQueues[0].toProtobuf()));
+    rpc.queryAssignment.resolves(assignment);
+    rpc.receiveMessage.onFirstCall().resolves([
+      new ReceiveMessageResponse().setMessage(buildMessagePB({ messageId: 'message-1' })),
+      new ReceiveMessageResponse().setMessage(buildMessagePB({ messageId: 'message-2' })),
+      new ReceiveMessageResponse().setStatus(buildStatus()),
+    ]);
+    const pendingReceive = deferred<ReceiveMessageResponse[]>();
+    rpc.receiveMessage.callsFake(() => pendingReceive.promise);
+    rpc.ackMessage.resolves(new AckMessageResponse().setStatus(buildStatus()));
+
+    const startup = consumer.startup();
+    await flushPromises();
+    consumer.onSettingsCommand(consumer.getEndpoints(), buildSettings({
+      clientType: ClientType.PUSH_CONSUMER,
+      subscription: new Subscription().setReceiveBatchSize(32),
+    }));
+    await startup;
+    await clock.tickAsync(1000);
+
+    // The only permit is taken by the first callback, so the second message is queued behind it.
+    sinon.assert.calledOnce(listener);
+
+    const closing = consumer.shutdown();
+    await clock.tickAsync(35000);
+    // The queued message keeps the drain waiting, mirroring the Java client awaiting its executor.
+    assert.strictEqual(rpc.close.called, false);
+    sinon.assert.calledOnce(listener);
+
+    first.resolve(ConsumeResult.SUCCESS);
+    await clock.tickAsync(2000);
+    await closing;
+
+    sinon.assert.calledTwice(listener);
+    sinon.assert.calledOnce(rpc.close);
   });
 
   it('does not wait for fifo messages whose chain is blocked by a failing settlement', async () => {

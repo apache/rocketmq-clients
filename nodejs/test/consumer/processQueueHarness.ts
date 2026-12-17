@@ -42,7 +42,6 @@ export function buildMessageView(options: Parameters<typeof buildMessagePB>[0] =
 }
 
 export interface HarnessOptions {
-  consumeConcurrentlyMax?: number;
   cacheMessageCount?: number;
   cacheMessageBytes?: number;
   receiveBatchSize?: number;
@@ -65,7 +64,6 @@ export function createProcessQueueHarness(options: HarnessOptions = {}) {
   const consumer = {
     requestTimeoutValue: 3000,
     getPushConsumerSettings: () => ({
-      getConsumeConcurrentlyMax: () => options.consumeConcurrentlyMax ?? 32,
       getLongPollingTimeout: () => 30000,
       getReceiveBatchSize: () => options.receiveBatchSize ?? 32,
     }),

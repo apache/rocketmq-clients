@@ -148,11 +148,13 @@ describe('LitePushConsumerBuilder', () => {
       assert.strictEqual(result, builder);
     });
 
-    it('should throw error for zero value', () => {
+    it('should throw error for a value that is not a positive integer', () => {
       const builder = new LitePushConsumerBuilder();
-      assert.throws(() => {
-        builder.setConsumptionThreadCount(0);
-      }, /consumptionThreadCount should be positive/);
+      for (const invalid of [ 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY ]) {
+        assert.throws(() => {
+          builder.setConsumptionThreadCount(invalid);
+        }, /consumptionThreadCount should be a positive integer/);
+      }
     });
   });
 
@@ -194,6 +196,24 @@ describe('LitePushConsumerBuilder', () => {
         consumer.getRpcClientManager().close();
         sinon.assert.calledOnce(startup);
         assert.strictEqual(startup.firstCall.thisValue, consumer);
+      } finally {
+        startup.restore();
+      }
+    });
+
+    it('should map consumptionThreadCount to the consumption concurrency', async () => {
+      const builder = new LitePushConsumerBuilder();
+      builder.setClientConfiguration(createMockClientConfig());
+      builder.setConsumerGroup('test-group');
+      builder.setMessageListener(createMockMessageListener());
+      builder.bindTopic('test-topic');
+      builder.setConsumptionThreadCount(10);
+
+      const startup = sinon.stub(LitePushConsumerImpl.prototype, 'startup').resolves();
+      try {
+        const consumer = await builder.build() as LitePushConsumerImpl;
+        assert.strictEqual(consumer.getPushConsumerSettings().getConsumptionThreadCount(), 10);
+        consumer.getRpcClientManager().close();
       } finally {
         startup.restore();
       }

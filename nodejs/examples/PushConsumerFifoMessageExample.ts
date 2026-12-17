@@ -98,7 +98,7 @@ async function main() {
 
     // Cache configuration
     // For FIFO, smaller cache can help maintain order better
-    maxCacheMessageCount: 512, // Reduced from default 1024
+    maxCacheMessageCount: 512, // Reduced from default 4096
     maxCacheMessageSizeInBytes: 33554432, // 32MB (reduced from 64MB)
 
     // Long polling timeout configuration

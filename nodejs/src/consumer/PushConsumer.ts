@@ -60,9 +60,14 @@ export interface PushConsumerOptions extends ConsumerOptions {
   longPollingTimeout?: number;
   enableFifoConsumeAccelerator?: boolean;
   /**
-   * Max number of messages in-flight per process queue. Mirrors Java's
-   * consumeConcurrentlyMax (default 32) and backs the ProcessQueue semaphore
-   * that applies consumption backpressure.
+   * Max number of business callbacks running concurrently on this consumer. Mirrors Java's
+   * consumptionThreadCount (default 20); further callbacks queue until one returns. In Node.js
+   * this bounds concurrent async callbacks rather than OS threads.
+   */
+  consumptionThreadCount?: number;
+  /**
+   * @deprecated Use {@link PushConsumerOptions#consumptionThreadCount} instead. Mutually exclusive
+   * with it; setting both throws.
    */
   consumeConcurrentlyMax?: number;
 }
@@ -105,6 +110,16 @@ export class PushConsumer extends Consumer {
     if (!(options.subscriptions instanceof Map) || options.subscriptions.size === 0) {
       throw new TypeError('subscriptions must be a non-empty Map');
     }
+    // Validate before super() so an invalid option never leaves the base client's timers behind.
+    if (options.consumptionThreadCount !== undefined && options.consumeConcurrentlyMax !== undefined) {
+      throw new Error('consumptionThreadCount and consumeConcurrentlyMax are mutually exclusive; '
+        + 'use consumptionThreadCount (consumeConcurrentlyMax is deprecated)');
+    }
+    const consumptionThreadCount = options.consumptionThreadCount ?? options.consumeConcurrentlyMax;
+    if (consumptionThreadCount !== undefined
+      && (!Number.isInteger(consumptionThreadCount) || consumptionThreadCount <= 0)) {
+      throw new Error(`consumptionThreadCount should be a positive integer, got ${consumptionThreadCount}`);
+    }
     options.topics = Array.from(options.subscriptions.keys());
     super(options);
 
@@ -117,7 +132,8 @@ export class PushConsumer extends Consumer {
     }
 
     this.#messageListener = options.messageListener;
-    this.#maxCacheMessageCount = options.maxCacheMessageCount ?? 1024;
+    // Mirrors the Java builders: 4096 for a push consumer, 1024 for a lite push consumer.
+    this.#maxCacheMessageCount = options.maxCacheMessageCount ?? (this.isLiteConsumer() ? 1024 : 4096);
     this.#maxCacheMessageSizeInBytes = options.maxCacheMessageSizeInBytes ?? 64 * 1024 * 1024;
     this.#enableFifoConsumeAccelerator = options.enableFifoConsumeAccelerator ?? false;
 
@@ -131,10 +147,15 @@ export class PushConsumer extends Consumer {
     this.clientMeterManager.setGaugeObserver(
       new PushConsumerGaugeObserver(() => this.processQueues(), this.clientId, this.consumerGroup));
 
+    if (options.consumeConcurrentlyMax !== undefined) {
+      this.logger.warn('consumeConcurrentlyMax is deprecated and now bounds the business callbacks running '
+        + 'concurrently on the consumer, same as consumptionThreadCount; it no longer caps the in-flight '
+        + 'messages per process queue, clientId=%s', this.clientId);
+    }
     this.#pushSubscriptionSettings = new PushSubscriptionSettings(
       options.namespace, this.clientId, this.getClientType(), this.endpoints,
       this.consumerGroup, this.requestTimeout, this.#subscriptionExpressions,
-      options.longPollingTimeout, options.consumeConcurrentlyMax,
+      options.longPollingTimeout, consumptionThreadCount,
     );
   }
 
@@ -200,14 +221,18 @@ export class PushConsumer extends Consumer {
     for (const pq of this.#settlingProcessQueues()) {
       pq.stopDispatch();
     }
-    // No further business callback may run, mirroring the Java client shutting down its consumption executor.
+    // Wait until every task submitted to the execution gate ran its business callback, including the
+    // ones queued for a permit, mirroring the Java client shutting down its consumption executor and
+    // awaiting it. A local retry still waiting out its delay has not been submitted yet and is not
+    // awaited here.
+    this.logger.info('Waiting for the dispatched messages to be consumed, clientId=%s', this.clientId);
+    await this.#waitForConsumptionFinished();
+    // No further dispatch is accepted; a task that still has not reached its business callback — queued
+    // for a permit or waiting out a local retry delay — is left for server redelivery.
     if (this.#consumeService) {
       this.logger.info('Shutting down consume service, clientId=%s', this.clientId);
       this.#consumeService.abort();
     }
-    // Wait until every business callback that already started returned and submitted its settlement
-    this.logger.info('Waiting for the business callbacks to be finished, clientId=%s', this.clientId);
-    await this.#waitForConsumptionFinished();
     // Reserve a short buffer for the ack/changeInvisibleDuration callbacks to be sent
     await this.sleep(1000);
     try {
@@ -225,18 +250,23 @@ export class PushConsumer extends Consumer {
   }
 
   async #waitForConsumptionFinished(): Promise<void> {
-    // Every business callback leaves the pending set once it returned and submitted its settlement, so
-    // an empty set means consumption has fully quiesced. There is no timeout, mirroring the Java client
+    // Every business callback leaves the pending set once it returned and submitted its settlement, and
+    // the consume service reports the tasks accepted but still queued for a permit, so both empty
+    // means every task submitted to the execution gate has run. A local retry waiting out its delay
+    // has not been submitted yet and is not awaited. There is no timeout, mirroring the Java client
     // awaiting its consumption executor; settlement retries in flight are not awaited.
+    // Poll in a macrotask: a permit is granted and its task leaves the queued set one microtask before
+    // the callback enters the pending set, so both are empty in between.
     const startTime = Date.now();
     let lastWarnTime = startTime;
-    while (this.#pendingConsumption.size > 0) {
+    while (this.#pendingConsumption.size > 0 || (this.#consumeService?.queuedTaskCount ?? 0) > 0) {
       const now = Date.now();
       if (now - lastWarnTime >= CONSUMPTION_DRAIN_WARN_INTERVAL) {
         lastWarnTime = now;
         const pendingMessageIds = Array.from(this.#pendingConsumption, messageView => messageView.messageId);
-        this.logger.warn('Still waiting for the business callbacks to be finished, clientId=%s, elapsed=%dms, '
-          + 'pendingMessages=%d, messageIds=%j', this.clientId, now - startTime, pendingMessageIds.length,
+        this.logger.warn('Still waiting for the dispatched messages to be consumed, clientId=%s, elapsed=%dms, '
+          + 'pendingMessages=%d, queuedTasks=%d, messageIds=%j', this.clientId, now - startTime,
+        pendingMessageIds.length, this.#consumeService?.queuedTaskCount ?? 0,
         pendingMessageIds.slice(0, MAX_PENDING_MESSAGE_IDS_IN_LOG));
       }
       await this.sleep(100);
@@ -319,11 +349,13 @@ export class PushConsumer extends Consumer {
   protected createConsumeService(): ConsumeService {
     // `this` implements MessageInterceptor (doBefore/doAfter delegating to the
     // composited interceptor chain), mirroring Java PushConsumerImpl.
+    const consumptionThreadCount = this.#pushSubscriptionSettings.getConsumptionThreadCount();
     if (this.#pushSubscriptionSettings.isFifo()) {
       return new FifoConsumeService(this.clientId, this.#messageListener, this.#enableFifoConsumeAccelerator,
-        this, this.consumerGroup, this.logger);
+        this, this.consumerGroup, this.logger, consumptionThreadCount);
     }
-    return new StandardConsumeService(this.clientId, this.#messageListener, this, this.consumerGroup, this.logger);
+    return new StandardConsumeService(this.clientId, this.#messageListener, this, this.consumerGroup, this.logger,
+      consumptionThreadCount);
   }
 
   async subscribe(topic: string, filterExpression: FilterExpression) {
