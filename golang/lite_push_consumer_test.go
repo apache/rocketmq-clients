@@ -126,6 +126,9 @@ func createTestLitePushConsumer(t *testing.T) (*defaultLitePushConsumer, error) 
 
 	dlpc.cli.clientManager = mockedClientManager
 
+	// lite subscription sync reports to route endpoints, so give the test client a route
+	dlpc.cli.router.Store("bind-topic", []*v2.MessageQueue{{Broker: &v2.Broker{Endpoints: fakeEndpoints()}}})
+
 	if dlpc.cli != dlpc.defaultPushConsumer.cli {
 		t.Errorf("Expected dlpc.cli and dlpc.defaultPushConsumer.cli to be the same instance")
 	}

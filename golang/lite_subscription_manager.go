@@ -236,11 +236,15 @@ func (m *liteSubscriptionManager) syncLiteSubscription(ctx context.Context, acti
 			action, m.bindTopic, m.groupResource.GetName(), clientId, diff)
 	}
 
-	// Collect unique broker endpoints; fall back to accessPoint if no route data
+	// Report to route endpoints, which always hold a telemetry session: the broker sends the
+	// unsubscribe notification back to the proxy that reported the sync, and only a proxy holding
+	// the telemetry stream can deliver it. Without any route endpoint there is no safe target.
 	cli := m.consumerImpl.getClient()
 	routeEndpoints := m.getRouteEndpoints()
 	if len(routeEndpoints) == 0 {
-		routeEndpoints = []*v2.Endpoints{cli.accessPoint}
+		err := fmt.Errorf("no route endpoint is available for lite subscription sync, clientId=%s", clientId)
+		sugarBaseLogger.Error(err.Error())
+		return err
 	}
 
 	timeout := m.consumerImpl.getRequestTimeout()

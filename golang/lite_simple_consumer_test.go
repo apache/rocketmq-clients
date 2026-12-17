@@ -47,6 +47,9 @@ func createTestLiteSimpleConsumer(t *testing.T) (*defaultLiteSimpleConsumer, err
 
 	dlsc.cli.clientManager = mockedClientManager
 
+	// lite subscription sync reports to route endpoints, so give the test client a route
+	dlsc.cli.router.Store("bind-topic", []*v2.MessageQueue{{Broker: &v2.Broker{Endpoints: fakeEndpoints()}}})
+
 	if dlsc.cli != dlsc.defaultSimpleConsumer.cli {
 		t.Errorf("Expected dlsc.cli and dlsc.defaultSimpleConsumer.cli to be the same instance")
 	}
