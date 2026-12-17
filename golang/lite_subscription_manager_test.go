@@ -138,6 +138,23 @@ func TestLiteSubscriptionManager_SyncLiteSubscription_MultiEndpointFirstErr(t *t
 	}
 }
 
+func TestLiteSubscriptionManager_SyncLiteSubscription_NoRoute(t *testing.T) {
+	setupTest(t)
+	defer teardownTest()
+
+	dlpc, err := createTestLitePushConsumer(t)
+	if err != nil {
+		t.Fatalf("failed to create test lite push consumer: %v", err)
+	}
+	dlpc.cli.router.Delete("bind-topic")
+
+	// no EXPECT registered: without a route endpoint the sync must fail before any RPC
+	err = dlpc.liteSubscriptionManager.syncLiteSubscription(context.TODO(), v2.LiteSubscriptionAction_COMPLETE_ADD, []string{"lite-topic-1"}, nil)
+	if err == nil {
+		t.Fatal("expected an error when no route endpoint is available")
+	}
+}
+
 func TestLiteSubscriptionManager_GetRouteEndpoints(t *testing.T) {
 	setupTest(t)
 	defer teardownTest()
@@ -149,6 +166,7 @@ func TestLiteSubscriptionManager_GetRouteEndpoints(t *testing.T) {
 	m := dlpc.liteSubscriptionManager
 
 	t.Run("no route data", func(t *testing.T) {
+		dlpc.cli.router.Delete("bind-topic")
 		if endpoints := m.getRouteEndpoints(); endpoints != nil {
 			t.Errorf("expected nil endpoints without route data, got %v", endpoints)
 		}
