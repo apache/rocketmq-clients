@@ -78,7 +78,7 @@ for (const fifo of [ false, true ]) {
       service.consume(pq, messages);
     }
 
-    it('acks success and returns the cache permit', async () => {
+    it('acks success and evicts the message from the cache', async () => {
       const view = message();
       consume([ view ]);
       await clock.tickAsync(0);
@@ -86,7 +86,6 @@ for (const fifo of [ false, true ]) {
       sinon.assert.calledOnce(rpc.ackMessage);
       assert.strictEqual(rpc.ackMessage.firstCall.args[1].getEntriesList()[0].getLiteTopic(), 'a');
       assert.strictEqual(pq.cachedMessagesCount(), 0);
-      assert.strictEqual(pq.availablePermits(), 32);
       sinon.assert.notCalled(rpc.changeInvisibleDuration);
     });
 

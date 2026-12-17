@@ -37,69 +37,44 @@ import {
   useFakeTimers,
 } from './processQueueHarness';
 
-function makeConsumer(consumeConcurrentlyMax: number): any {
-  return {
-    getPushConsumerSettings: () => ({ getConsumeConcurrentlyMax: () => consumeConcurrentlyMax }),
-    getRetryPolicy: () => ({ getNextAttemptDelay: () => 0 }),
-    requestTimeoutValue: 3000,
-    changeInvisibleDurationViaRpc: () => Promise.resolve({
-      getStatus: () => ({ toObject: () => ({ code: Code.OK }) }),
-    }),
-    wrapChangeInvisibleDurationRequest: () => ({}),
-    getConsumerGroup: () => 'cg',
-    clientId: 'client',
-    logger: { info: () => undefined, debug: () => undefined, warn: () => undefined, error: () => undefined },
-    getConsumeService: () => ({ consume: () => undefined }),
-    cacheMessageCountThresholdPerQueue: () => 1024,
-    cacheMessageBytesThresholdPerQueue: () => 1024 * 1024,
-  };
-}
+describe('ProcessQueue cache', () => {
+  afterEach(() => sinon.restore());
 
-function makeMessage(id: string): any {
-  return {
-    messageId: id,
-    body: '',
-    endpoints: {},
-    deliveryAttempt: 1,
-    topic: { name: 't' },
-    liteTopic: '',
-  };
-}
+  it('caches every received message', () => {
+    const h = createProcessQueueHarness();
+    const messages = [ buildMessageView({ messageId: 'a' }), buildMessageView({ messageId: 'b' }),
+      buildMessageView({ messageId: 'c' }) ];
 
-const mq: any = { topic: { name: 't' }, broker: { name: 'b' }, queueId: 0 };
+    h.pq.cacheMessages(messages);
 
-describe('ProcessQueue consumption permit (backpressure)', () => {
-  it('caps cached messages by consumeConcurrentlyMax and reports availablePermits', () => {
-    const pq = new ProcessQueue(makeConsumer(2), mq, new FilterExpression('*'));
-    pq.cacheMessages([ makeMessage('a'), makeMessage('b'), makeMessage('c') ]);
-    // Only two permits exist, so only two messages are cached.
-    assert.strictEqual(pq.cachedMessagesCount(), 2);
-    assert.strictEqual(pq.availablePermits(), 0);
+    assert.strictEqual(h.pq.cachedMessagesCount(), 3);
+    assert.strictEqual(h.pq.cachedMessageBytes(), messages.reduce((bytes, message) => bytes + message.body.length, 0));
   });
 
-  it('releases a permit when a message is settled (discarded/nacked)', async () => {
-    const pq = new ProcessQueue(makeConsumer(2), mq, new FilterExpression('*'));
-    const a = makeMessage('a');
-    pq.cacheMessages([ a, makeMessage('b') ]);
-    assert.strictEqual(pq.availablePermits(), 0);
-    // discardMessage -> nack -> (async) evict -> release permit
-    pq.discardMessage(a);
-    await new Promise(r => setTimeout(r, 30));
-    assert.strictEqual(pq.availablePermits(), 1);
+  it('evicts exactly the settled message from a large cache', async () => {
+    const h = createProcessQueueHarness();
+    const messages = Array.from({ length: 1000 }, (_, index) => buildMessageView({ messageId: `m-${index}` }));
+    h.pq.cacheMessages(messages);
+    const cachedBytes = h.pq.cachedMessageBytes();
+
+    h.pq.eraseMessage(messages[500], ConsumeResult.SUCCESS);
+    await flushPromises();
+
+    assert.strictEqual(h.pq.cachedMessagesCount(), 999);
+    assert.strictEqual(h.pq.cachedMessageBytes(), cachedBytes - messages[500].body.length);
   });
 
-  it('releases nothing for an unknown message (no double release)', async () => {
-    const pq = new ProcessQueue(makeConsumer(2), mq, new FilterExpression('*'));
-    const a = makeMessage('a');
-    pq.cacheMessages([ a ]);
-    assert.strictEqual(pq.availablePermits(), 1);
-    pq.discardMessage(makeMessage('z')); // not in cache
-    await new Promise(r => setTimeout(r, 30));
-    // Only the originally cached message holds a permit; the unknown one is a no-op.
-    assert.strictEqual(pq.availablePermits(), 1);
-    pq.discardMessage(a);
-    await new Promise(r => setTimeout(r, 30));
-    assert.strictEqual(pq.availablePermits(), 2);
+  it('ignores an eviction for a message that is not cached', async () => {
+    const h = createProcessQueueHarness();
+    const cached = buildMessageView({ messageId: 'a' });
+    h.pq.cacheMessages([ cached ]);
+    const cachedBytes = h.pq.cachedMessageBytes();
+
+    h.pq.discardMessage(buildMessageView({ messageId: 'unknown' }));
+    await flushPromises();
+
+    assert.strictEqual(h.pq.cachedMessagesCount(), 1);
+    assert.strictEqual(h.pq.cachedMessageBytes(), cachedBytes);
   });
 });
 
@@ -169,8 +144,8 @@ describe('ProcessQueue receive loop', () => {
     assert.strictEqual(h.pq.isDrained(), true);
   });
 
-  it('bounds the batch size by the remaining permits', async () => {
-    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 4 });
+  it('bounds the batch size by the remaining cache and the receive batch size', async () => {
+    const h = createProcessQueueHarness({ cacheMessageCount: 4, receiveBatchSize: 3 });
     h.consumer.receiveMessage.returns(never());
     h.pq.cacheMessages([ buildMessageView() ]);
 
@@ -179,11 +154,20 @@ describe('ProcessQueue receive loop', () => {
     assert.strictEqual(h.consumer.wrapPushReceiveMessageRequest.firstCall.args[0], 3);
   });
 
+  it('keeps the batch size at the receive batch size when the cache has more room', async () => {
+    const h = createProcessQueueHarness({ cacheMessageCount: 1024, receiveBatchSize: 8 });
+    h.consumer.receiveMessage.returns(never());
+
+    h.pq.receiveMessage();
+
+    assert.strictEqual(h.consumer.wrapPushReceiveMessageRequest.firstCall.args[0], 8);
+  });
+
   [
     { name: 'message count', options: { cacheMessageCount: 1 } },
     { name: 'message bytes', options: { cacheMessageBytes: 1 } },
   ].forEach(({ name, options }) => {
-    it(`backs off while the cache is full by ${name}`, async () => {
+    it(`backs off while the cache is full by ${name} and fetches again once a message is settled`, async () => {
       const h = createProcessQueueHarness(options);
       h.consumer.receiveMessage.returns(never());
       const message = buildMessageView();
@@ -195,24 +179,64 @@ describe('ProcessQueue receive loop', () => {
 
       h.pq.discardMessage(message);
       await flushPromises();
-      await clock.tickAsync(1000);
+      // The settled message frees cache space, so the fetch no longer waits out the fallback timer.
       sinon.assert.calledOnce(h.consumer.receiveMessage);
     });
   });
 
-  it('backs off while every permit is in use', async () => {
-    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 1 });
+  it('does not fetch again while a receive is in flight', async () => {
+    const h = createProcessQueueHarness({ cacheMessageCount: 1 });
     h.consumer.receiveMessage.returns(never());
     const message = buildMessageView();
     h.pq.cacheMessages([ message ]);
 
+    // The cache is full, so this only schedules the cache-full fallback.
     h.pq.receiveMessage();
-    await clock.tickAsync(100);
-    sinon.assert.notCalled(h.consumer.receiveMessage);
+    // A receive is in flight, so settling a message must not supersede the fallback and fetch again.
+    h.pq.fetchMessageImmediately();
+    h.pq.discardMessage(message);
+    await flushPromises();
+
+    sinon.assert.calledOnce(h.consumer.receiveMessage);
+  });
+
+  it('keeps the backoff of a failed receive when a message is settled', async () => {
+    const h = createProcessQueueHarness();
+    h.consumer.receiveMessage.onFirstCall().rejects(new Error('network'));
+    h.consumer.receiveMessage.returns(never());
+    const message = buildMessageView();
+    h.pq.cacheMessages([ message ]);
+
+    h.pq.fetchMessageImmediately();
+    await flushPromises();
+    const attemptId = h.consumer.wrapPushReceiveMessageRequest.firstCall.args[4];
+    h.pq.discardMessage(message);
+    await flushPromises();
+    sinon.assert.calledOnce(h.consumer.receiveMessage);
+
+    await clock.tickAsync(1000);
+    sinon.assert.calledTwice(h.consumer.receiveMessage);
+    // The backoff carries the attempt of the failed receive over to the next one.
+    assert.strictEqual(h.consumer.wrapPushReceiveMessageRequest.secondCall.args[4], attemptId);
+  });
+
+  it('does not fetch while a failed receive backoff is still scheduled', async () => {
+    const h = createProcessQueueHarness({ cacheMessageCount: 1 });
+    h.consumer.receiveMessage.onFirstCall().rejects(new Error('network'));
+    h.consumer.receiveMessage.returns(never());
+    const message = buildMessageView();
+    h.pq.cacheMessages([ message ]);
+
+    // The cache is full, so this only schedules the fallback.
+    h.pq.receiveMessage();
+    // A receive already in flight fails and schedules its own backoff; neither schedule replaces the other.
+    h.pq.fetchMessageImmediately();
+    await flushPromises();
+    sinon.assert.calledOnce(h.consumer.receiveMessage);
 
     h.pq.discardMessage(message);
     await flushPromises();
-    await clock.tickAsync(20);
+    // Fetching now would start a second receive loop on this queue, so the eviction supersedes nothing.
     sinon.assert.calledOnce(h.consumer.receiveMessage);
   });
 
@@ -295,8 +319,8 @@ describe('ProcessQueue settlement', () => {
     sinon.restore();
   });
 
-  it('acks a successfully consumed message and restores the cache and permit', async () => {
-    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 2 });
+  it('acks a successfully consumed message and evicts it from the cache', async () => {
+    const h = createProcessQueueHarness();
     const message = buildMessageView();
     h.pq.cacheMessages([ message ]);
 
@@ -308,7 +332,6 @@ describe('ProcessQueue settlement', () => {
     sinon.assert.calledOnce(h.consumer.incrementConsumptionOkQuantity);
     assert.strictEqual(h.pq.cachedMessagesCount(), 0);
     assert.strictEqual(h.pq.cachedMessageBytes(), 0);
-    assert.strictEqual(h.pq.availablePermits(), 2);
   });
 
   it('nacks a failed message with the retry policy delay', async () => {
@@ -419,7 +442,7 @@ describe('ProcessQueue settlement', () => {
   });
 
   it('retries forwarding to DLQ when the response has no status, as Java does', async () => {
-    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 1 });
+    const h = createProcessQueueHarness();
     h.consumer.forwardMessageToDeadLetterQueueViaRpc.onFirstCall().resolves(new ForwardMessageToDeadLetterQueueResponse());
     const message = buildMessageView();
     h.pq.cacheMessages([ message ]);
@@ -432,11 +455,10 @@ describe('ProcessQueue settlement', () => {
 
     sinon.assert.calledTwice(h.consumer.forwardMessageToDeadLetterQueueViaRpc);
     assert.strictEqual(h.pq.cachedMessagesCount(), 0);
-    assert.strictEqual(h.pq.availablePermits(), 1);
   });
 
-  it('releases the permit only once when a message is settled twice', async () => {
-    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 2 });
+  it('evicts a message only once when it is settled twice', async () => {
+    const h = createProcessQueueHarness();
     const message = buildMessageView();
     h.pq.cacheMessages([ message ]);
 
@@ -445,8 +467,8 @@ describe('ProcessQueue settlement', () => {
     h.pq.discardFifoMessage(message);
     await flushPromises();
 
-    assert.strictEqual(h.pq.availablePermits(), 2);
     assert.strictEqual(h.pq.cachedMessagesCount(), 0);
+    assert.strictEqual(h.pq.cachedMessageBytes(), 0);
   });
 });
 
@@ -475,8 +497,8 @@ describe('ProcessQueue shutdown phases', () => {
     assert.strictEqual(h.pq.cachedMessagesCount(), 0);
   });
 
-  it('停止结算后不再发首轮 RPC 并释放缓存与 permit', async () => {
-    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 1 });
+  it('停止结算后不再发首轮 RPC 并释放缓存', async () => {
+    const h = createProcessQueueHarness();
     const message = buildMessageView();
     h.pq.cacheMessages([ message ]);
 
@@ -486,7 +508,6 @@ describe('ProcessQueue shutdown phases', () => {
 
     sinon.assert.notCalled(h.consumer.ackMessageViaRpc);
     assert.strictEqual(h.pq.cachedMessagesCount(), 0);
-    assert.strictEqual(h.pq.availablePermits(), 1);
     assert.strictEqual(clock.countTimers(), 0);
   });
 
@@ -598,7 +619,7 @@ describe('ProcessQueue shutdown phases', () => {
   });
 
   it('abort 同时停止派发与结算', async () => {
-    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 2 });
+    const h = createProcessQueueHarness();
     const failed = buildMessageView({ messageId: 'message-1' });
     const succeeded = buildMessageView({ messageId: 'message-2' });
     h.pq.cacheMessages([ failed, succeeded ]);
@@ -616,7 +637,6 @@ describe('ProcessQueue shutdown phases', () => {
     sinon.assert.notCalled(h.consumer.ackMessageViaRpc);
     sinon.assert.notCalled(h.consumer.forwardMessageToDeadLetterQueueViaRpc);
     assert.strictEqual(h.pq.cachedMessagesCount(), 0);
-    assert.strictEqual(h.pq.availablePermits(), 2);
   });
 });
 

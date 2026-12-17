@@ -27,8 +27,9 @@ export class StandardConsumeService extends ConsumeService {
   private readonly logger: ILogger;
 
   constructor(clientId: string, messageListener: MessageListener,
-    messageInterceptor?: MessageInterceptor, consumerGroup?: string, logger?: ILogger) {
-    super(clientId, messageListener, messageInterceptor, consumerGroup);
+    messageInterceptor?: MessageInterceptor, consumerGroup?: string, logger?: ILogger,
+    consumptionThreadCount?: number) {
+    super(clientId, messageListener, messageInterceptor, consumerGroup, consumptionThreadCount);
     this.logger = logger ?? getDefaultLogger();
   }
 
@@ -52,8 +53,8 @@ export class StandardConsumeService extends ConsumeService {
         })
         .catch(err => {
           // consumeMessage never rejects, so this is a settlement that threw synchronously.
-          // Nack the message so it still leaves the cache and releases its permit; otherwise
-          // it would hold the permit until shutdown times out waiting for it.
+          // Nack the message so it still leaves the cache; otherwise it would stay cached until
+          // shutdown times out waiting for it.
           this.logger.error('Failed to settle the consumed message, nack it instead, messageId=%s, error=%s',
             messageView.messageId, err);
           try {

@@ -367,11 +367,9 @@ describe('PushConsumer settlement hooks vs Java (K-4)', () => {
       return { getMaxAttempts: () => 1, getNextAttemptDelay: () => 0 };
     }
     getPushConsumerSettings() {
-      // ProcessQueue reads the semaphore bound, long-polling timeout and receive
-      // batch size from the subscription settings; the defaults mirror
-      // PushSubscriptionSettings.
+      // ProcessQueue reads the long-polling timeout and receive batch size from the
+      // subscription settings; the defaults mirror PushSubscriptionSettings.
       return {
-        getConsumeConcurrentlyMax: () => 32,
         getLongPollingTimeout: () => 30000,
         getReceiveBatchSize: () => 32,
       };

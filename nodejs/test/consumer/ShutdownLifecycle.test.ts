@@ -64,7 +64,6 @@ describe('Shutdown lifecycle', () => {
     let acks = 0;
     let retries = 0;
     const consumer = {
-      getPushConsumerSettings: () => ({ getConsumeConcurrentlyMax: () => 1 }),
       getRetryPolicy: () => ({ getMaxAttempts: () => 16, getNextAttemptDelay: () => 0 }),
       getConsumeService: () => ({
         async consumeMessage() { retries++; return ConsumeResult.FAILURE; },
@@ -93,13 +92,12 @@ describe('Shutdown lifecycle', () => {
     return { queue, view, acks: () => acks, retries: () => retries };
   }
 
-  it('should not retry FIFO messages locally after abort and release the cache permit', async () => {
+  it('should not retry FIFO messages locally after abort and release the cache', async () => {
     const fixture = queueFixture();
     fixture.queue.abort();
     await fixture.queue.eraseFifoMessage(fixture.view, ConsumeResult.FAILURE);
     assert.strictEqual(fixture.retries(), 0);
     assert.strictEqual(fixture.queue.cachedMessagesCount(), 0);
-    assert.strictEqual(fixture.queue.availablePermits(), 1);
   });
 
   it('should still ack in-flight FIFO messages when only dropped', async () => {

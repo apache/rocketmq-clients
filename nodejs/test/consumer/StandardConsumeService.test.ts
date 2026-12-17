@@ -176,7 +176,7 @@ describe('StandardConsumeService', () => {
   });
 
   it('nacks and evicts a message whose settlement throws', async () => {
-    const h = createProcessQueueHarness({ consumeConcurrentlyMax: 1 });
+    const h = createProcessQueueHarness();
     h.consumer.incrementConsumptionOkQuantity.throws(new Error('stats failed'));
     const service = new StandardConsumeService('client-a', { consume: sinon.stub().resolves(ConsumeResult.SUCCESS) });
     const message = buildMessageView();
@@ -188,6 +188,5 @@ describe('StandardConsumeService', () => {
     sinon.assert.notCalled(h.consumer.ackMessageViaRpc);
     sinon.assert.calledOnce(h.consumer.changeInvisibleDurationViaRpc);
     assert.strictEqual(h.pq.cachedMessagesCount(), 0);
-    assert.strictEqual(h.pq.availablePermits(), 1);
   });
 });

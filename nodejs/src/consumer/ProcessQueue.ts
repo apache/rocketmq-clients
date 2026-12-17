@@ -24,7 +24,6 @@ import { getRequestId } from '../util/rpcContext';
 import { ConsumeResult, ConsumeResultSuspend } from './ConsumeResult';
 import { FilterExpression } from './FilterExpression';
 import type { PushConsumer } from './PushConsumer';
-import { Semaphore } from '../util/Semaphore';
 import { ILogger, getDefaultLogger } from '../client/Logger';
 
 const ACK_MESSAGE_FAILURE_BACKOFF_DELAY = 1000;
@@ -34,7 +33,6 @@ const FORWARD_MESSAGE_TO_DLQ_FAILURE_BACKOFF_DELAY = 1000;
 const RECEIVING_FLOW_CONTROL_BACKOFF_DELAY = 20;
 const RECEIVING_FAILURE_BACKOFF_DELAY = 1000;
 const RECEIVING_BACKOFF_DELAY_WHEN_CACHE_IS_FULL = 1000;
-const RECEIVING_BACKOFF_DELAY_WHEN_PERMITS_EXHAUSTED = 20;
 
 export class ProcessQueue {
   readonly #consumer: PushConsumer;
@@ -44,7 +42,10 @@ export class ProcessQueue {
   #dropped = false;
   readonly #mq: MessageQueue;
   readonly #filterExpression: FilterExpression;
-  readonly #cachedMessages: MessageView[] = [];
+  // Cache keyed by message view, so eviction is an O(1) delete however many messages are in flight.
+  // The value counts how many times the view was cached, so duplicate entries evict one by one.
+  readonly #cachedMessages = new Map<MessageView, number>();
+  #cachedMessagesCount = 0;
   #cachedMessagesBytes = 0;
   #activityTime = Date.now();
   #cacheFullTime = 0;
@@ -53,8 +54,9 @@ export class ProcessQueue {
   // No longer issue or retry settlement RPCs; cached messages are evicted and left for server redelivery.
   #settlementStopped = false;
   #inflightReceives = 0;
-  // Bounds in-flight messages per queue; mirrors Java ProcessQueueImpl permits.
-  readonly #semaphore: Semaphore;
+  // Every scheduled receive action, mapped to whether it is only waiting out a full cache. An eviction
+  // may supersede the cache-full ones; a backoff after a failed receive is kept as is.
+  readonly #pendingReceiveTimers = new Map<NodeJS.Timeout, boolean>();
 
   // `context` carries the logger and identity of the owning consumer. PushConsumer always passes it;
   // when omitted they are read from the consumer so existing three-argument calls keep working.
@@ -67,7 +69,6 @@ export class ProcessQueue {
     this.#liteConsumer = context.liteConsumer;
     this.#mq = mq;
     this.#filterExpression = filterExpression;
-    this.#semaphore = new Semaphore(consumer.getPushConsumerSettings().getConsumeConcurrentlyMax());
   }
 
   static #contextOf(consumer: PushConsumer) {
@@ -133,23 +134,10 @@ export class ProcessQueue {
       return;
     }
     for (const messageView of messageList) {
-      // Each in-flight message consumes one permit. The reception batch size is
-      // already bounded by availablePermits, so tryAcquire should always succeed;
-      // if it does not (defensive), stop caching to avoid over-committing.
-      if (!this.#semaphore.tryAcquire()) {
-        break;
-      }
-      this.#cachedMessages.push(messageView);
+      this.#cachedMessages.set(messageView, (this.#cachedMessages.get(messageView) ?? 0) + 1);
+      this.#cachedMessagesCount++;
       this.#cachedMessagesBytes += messageView.body.length;
     }
-  }
-
-  /**
-   * Number of consumption permits still available on this process queue. When it
-   * reaches zero the receive loop applies backpressure (see #receiveMessageImmediately).
-   */
-  availablePermits(): number {
-    return this.#semaphore.availablePermits;
   }
 
   #getReceptionBatchSize(): number {
@@ -157,10 +145,7 @@ export class ProcessQueue {
       this.#consumer.cacheMessageCountThresholdPerQueue() - this.cachedMessagesCount(),
       1,
     );
-    // Bound the batch by the remaining consumption permits, mirroring Java's
-    // Math.max(consumeConcurrentlyMax - inflight, 1).
-    const permitSize = Math.max(this.#semaphore.availablePermits, 1);
-    return Math.min(bufferSize, permitSize, this.#consumer.getPushConsumerSettings().getReceiveBatchSize());
+    return Math.min(bufferSize, this.#consumer.getPushConsumerSettings().getReceiveBatchSize());
   }
 
   fetchMessageImmediately(): void {
@@ -179,16 +164,18 @@ export class ProcessQueue {
     this.#receiveMessageLater(delay, attemptId);
   }
 
-  #receiveMessageLater(delay: number, attemptId?: string): void {
+  #receiveMessageLater(delay: number, attemptId?: string, cacheFullFallback = false): void {
     if (this.#dropped || this.#dispatchStopped) {
       return;
     }
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      this.#pendingReceiveTimers.delete(timer);
       if (this.#dropped || this.#dispatchStopped) {
         return;
       }
       this.#receiveMessage(attemptId);
     }, delay);
+    this.#pendingReceiveTimers.set(timer, cacheFullFallback);
   }
 
   #generateAttemptId(): string {
@@ -204,7 +191,7 @@ export class ProcessQueue {
       return;
     }
     if (this.#isCacheFull()) {
-      this.#receiveMessageLater(RECEIVING_BACKOFF_DELAY_WHEN_CACHE_IS_FULL, attemptId);
+      this.#receiveMessageLater(RECEIVING_BACKOFF_DELAY_WHEN_CACHE_IS_FULL, attemptId, true);
       return;
     }
     this.#receiveMessageImmediately(attemptId);
@@ -212,13 +199,6 @@ export class ProcessQueue {
 
   #receiveMessageImmediately(attemptId?: string): void {
     if (this.#dropped || this.#dispatchStopped) {
-      return;
-    }
-    // Apply backpressure: when every consumption permit is in use (i.e. the
-    // maximum number of messages is in-flight), stop fetching until messages are
-    // settled and permits are released. Mirrors Java's tryAcquirePermit gate.
-    if (this.#semaphore.availablePermits <= 0) {
-      this.#receiveMessageLater(RECEIVING_BACKOFF_DELAY_WHEN_PERMITS_EXHAUSTED, attemptId);
       return;
     }
     attemptId = attemptId ?? this.#generateAttemptId();
@@ -284,6 +264,10 @@ export class ProcessQueue {
 
   eraseMessage(messageView: MessageView, consumeResult: ConsumeResult): void {
     if (!messageView) {
+      return;
+    }
+    if (this.#wasNotExecuted(messageView)) {
+      this.#evictCache(messageView);
       return;
     }
     consumeResult = this.#convertSuspendResultIfNeeded(consumeResult);
@@ -361,9 +345,13 @@ export class ProcessQueue {
     if (!messageView) {
       return;
     }
+    if (this.#wasNotExecuted(messageView)) {
+      this.#evictCache(messageView);
+      return;
+    }
     if (this.#settlementStopped) {
       // Settlement can no longer reach the server: skip local retries and settlement RPCs, but still
-      // release the cache permit and leave the message for server redelivery.
+      // evict the message and leave it for server redelivery.
       this.#evictCache(messageView);
       return;
     }
@@ -443,14 +431,52 @@ export class ProcessQueue {
   }
 
   #evictCache(messageView: MessageView): void {
-    const index = this.#cachedMessages.indexOf(messageView);
-    if (index !== -1) {
-      this.#cachedMessages.splice(index, 1);
-      this.#cachedMessagesBytes -= messageView.body.length;
-      // Return the consumption permit held by this now-settled message, so the
-      // receive loop can fetch again (backpressure release).
-      this.#semaphore.release();
+    const occurrences = this.#cachedMessages.get(messageView);
+    if (!occurrences) {
+      return;
     }
+    if (occurrences > 1) {
+      this.#cachedMessages.set(messageView, occurrences - 1);
+    } else {
+      this.#cachedMessages.delete(messageView);
+    }
+    this.#cachedMessagesCount--;
+    this.#cachedMessagesBytes -= messageView.body.length;
+    this.#refillIfNeeded();
+  }
+
+  // A settled message frees cache space, so fetch right away instead of waiting out the cache-full
+  // fallback. Only that fallback is superseded: an in-flight receive already continues the loop, and a
+  // backoff after a failed receive is left untouched — fetching while one is still scheduled would
+  // start a second receive loop on this queue.
+  #refillIfNeeded(): void {
+    if (this.#dropped || this.#dispatchStopped || this.#inflightReceives > 0) {
+      return;
+    }
+    const fallbacks: NodeJS.Timeout[] = [];
+    for (const [ timer, cacheFullFallback ] of this.#pendingReceiveTimers) {
+      if (!cacheFullFallback) {
+        return;
+      }
+      fallbacks.push(timer);
+    }
+    if (fallbacks.length === 0) {
+      return;
+    }
+    for (const timer of fallbacks) {
+      clearTimeout(timer);
+      this.#pendingReceiveTimers.delete(timer);
+    }
+    this.#receiveMessage();
+  }
+
+  // A message whose latest dispatch never ran its business callback must not be settled: it was never
+  // consumed, so it is evicted and left for server redelivery instead of being acked, nacked or
+  // forwarded to the DLQ. A FIFO local retry re-dispatches the same view, so only the latest dispatch
+  // counts: an earlier attempt that already ran does not make the message settled.
+  #wasNotExecuted(messageView: MessageView): boolean {
+    const consumeService = this.#consumer.getConsumeService?.();
+    return consumeService?.wasNotExecuted?.(messageView) === true;
   }
 
   #convertSuspendResultIfNeeded(consumeResult: ConsumeResult): ConsumeResult {
@@ -476,7 +502,7 @@ export class ProcessQueue {
   }
 
   cachedMessagesCount(): number {
-    return this.#cachedMessages.length;
+    return this.#cachedMessagesCount;
   }
 
   cachedMessageBytes(): number {
@@ -485,7 +511,7 @@ export class ProcessQueue {
 
   // Release a removed queue only after receive callbacks finish and all cached messages are settled.
   isDrained(): boolean {
-    return this.#inflightReceives === 0 && this.#cachedMessages.length === 0;
+    return this.#inflightReceives === 0 && this.#cachedMessagesCount === 0;
   }
 
   // Stop dispatching and settling; kept for callers that abandon a queue entirely.

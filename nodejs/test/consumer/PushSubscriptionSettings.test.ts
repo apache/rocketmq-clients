@@ -30,9 +30,9 @@ import { Endpoints } from '../../src/route';
 import { createDuration } from '../../src/util';
 import { buildSettings } from '../support/protobuf';
 
-function createSettings(consumeConcurrentlyMax?: number) {
+function createSettings(consumptionThreadCount?: number) {
   return new PushSubscriptionSettings('ns', 'client-a', ClientType.PUSH_CONSUMER, new Endpoints('127.0.0.1:8081'),
-    'group-a', 3000, new Map([[ 'topic-a', new FilterExpression('tag-a') ]]), undefined, consumeConcurrentlyMax);
+    'group-a', 3000, new Map([[ 'topic-a', new FilterExpression('tag-a') ]]), undefined, consumptionThreadCount);
 }
 
 describe('PushSubscriptionSettings', () => {
@@ -41,8 +41,19 @@ describe('PushSubscriptionSettings', () => {
     assert.strictEqual(settings.isFifo(), false);
     assert.strictEqual(settings.getReceiveBatchSize(), 32);
     assert.strictEqual(settings.getLongPollingTimeout(), 30000);
-    assert.strictEqual(settings.getConsumeConcurrentlyMax(), 32);
+    assert.strictEqual(settings.getConsumptionThreadCount(), 20);
     assert.strictEqual(settings.getRetryPolicy(), undefined);
+  });
+
+  it('rejects a consumptionThreadCount that is not a positive integer', () => {
+    for (const invalid of [ 0, -1, 1.5, Number.NaN ]) {
+      assert.throws(() => createSettings(invalid), /consumptionThreadCount should be a positive integer/);
+    }
+  });
+
+  it('keeps the deprecated getConsumeConcurrentlyMax as an alias', () => {
+    const settings = createSettings(8);
+    assert.strictEqual(settings.getConsumeConcurrentlyMax(), settings.getConsumptionThreadCount());
   });
 
   it('syncs fifo, batch size, long polling timeout and the exponential retry policy', () => {
@@ -55,8 +66,8 @@ describe('PushSubscriptionSettings', () => {
     assert.strictEqual(settings.isFifo(), true);
     assert.strictEqual(settings.getReceiveBatchSize(), 16);
     assert.strictEqual(settings.getLongPollingTimeout(), 20500);
-    // The subscription settings carry no consumeConcurrentlyMax, so the local option is kept.
-    assert.strictEqual(settings.getConsumeConcurrentlyMax(), 8);
+    // sync never resizes the execution gate, so the constructor option is kept.
+    assert.strictEqual(settings.getConsumptionThreadCount(), 8);
     const retryPolicy = settings.getRetryPolicy();
     assert.ok(retryPolicy instanceof ExponentialBackoffRetryPolicy);
     assert.strictEqual(retryPolicy.getMaxAttempts(), 3);
