@@ -102,9 +102,7 @@ class LiteTopicSubscriptionManager:
         self.__subscribe_lite_pre_check(lite_topic)
         try:
             request = self.__add_lite_subscription_req(lite_topic, self.__consumer.consumer_group, self.__consumer.client_configuration)
-            res = self.__consumer.rpc_client.sync_lite_subscription_async(
-                self.__consumer.client_configuration.rpc_endpoints, request, metadata=self.__consumer.sign(), timeout=self.__consumer.client_configuration.request_timeout,
-            ).result()
+            res = self.__sync_to_route_endpoints(request)
             self.__handle_lite_subscription_response(request, res, lite_topic)
             logger.info(f"[{self.__consumer}] subscribe lite_topic:{lite_topic} success.")
         except Exception as e:
@@ -129,9 +127,7 @@ class LiteTopicSubscriptionManager:
             return
         try:
             request = self.__remove_lite_subscription_req({lite_topic}, self.__consumer.consumer_group, self.__consumer.client_configuration)
-            res = self.__consumer.rpc_client.sync_lite_subscription_async(
-                self.__consumer.client_configuration.rpc_endpoints, request, metadata=self.__consumer.sign(), timeout=self.__consumer.client_configuration.request_timeout,
-            ).result()
+            res = self.__sync_to_route_endpoints(request)
             self.__handle_lite_subscription_response(request, res, lite_topic)
             logger.info(f"[{self.__consumer}] unsubscribe lite_topic:{lite_topic} success.")
         except Exception as e:
@@ -147,13 +143,49 @@ class LiteTopicSubscriptionManager:
 
         try:
             request = self.__add_lite_subscription_req(self.__lite_topics, self.__consumer.consumer_group, self.__consumer.client_configuration, True)
-            res = self.__consumer.rpc_client.sync_lite_subscription_async(
-                self.__consumer.client_configuration.rpc_endpoints, request, metadata=self.__consumer.sign(), timeout=self.__consumer.client_configuration.request_timeout,
-            ).result()
+            res = self.__sync_to_route_endpoints(request)
             self.__handle_lite_subscription_response(request, res, None)
-            logger.info(f"{self.__consumer} sync all lite subscription to {self.__consumer.client_configuration.rpc_endpoints} success.")
+            logger.info(f"{self.__consumer} sync all lite subscription success.")
         except Exception as e:
-            logger.info(f"[{self.__consumer}] sync all lite subscription to {self.__consumer.client_configuration.rpc_endpoints} raise exception, {e}")
+            logger.info(f"[{self.__consumer}] sync all lite subscription raise exception, {e}")
+
+    def __sync_to_route_endpoints(self, request):
+        """Sync the request to every route endpoint.
+
+        The broker sends the unsubscribe notification back to the proxy that reported the sync, and
+        only a proxy holding the telemetry stream can deliver it, so the sync reports to route
+        endpoints, which always hold a session, and fails when none is available.
+
+        Args:
+            request: The :class:`SyncLiteSubscriptionRequest` to send.
+
+        Returns:
+            The response of the last endpoint.
+
+        Raises:
+            IllegalStateException: If no route endpoint is available.
+            Exception: The first failure raised by any endpoint, after every endpoint is attempted.
+        """
+
+        endpoints_list = list(self.__consumer.route_manager.get_all_endpoints().values())
+        if not endpoints_list:
+            raise IllegalStateException("no route endpoint is available for lite subscription sync")
+        response = None
+        first_error = None
+        for endpoints in endpoints_list:
+            try:
+                response = self.__consumer.rpc_client.sync_lite_subscription_async(
+                    endpoints, request, metadata=self.__consumer.sign(),
+                    timeout=self.__consumer.client_configuration.request_timeout,
+                ).result()
+                MessagingResultChecker.check(response.status)
+            except Exception as e:
+                logger.error(f"[{self.__consumer}] sync lite subscription to {endpoints} raise exception, {e}")
+                if first_error is None:
+                    first_error = e
+        if first_error is not None:
+            raise first_error
+        return response
 
     def __add_lite_subscription_req(self, lite_topics, consumer_group, client_configuration, add_all=False):
         return self.__sync_lite_subscription_req(lite_topics, LiteSubscriptionAction.PARTIAL_ADD if not add_all else LiteSubscriptionAction.COMPLETE_ADD, consumer_group, client_configuration)
