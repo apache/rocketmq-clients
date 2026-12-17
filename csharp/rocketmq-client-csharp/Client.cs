@@ -346,7 +346,7 @@ namespace Org.Apache.Rocketmq
         /**
          * Return all endpoints of brokers in route table.
          */
-        private HashSet<Endpoints> GetTotalRouteEndpoints()
+        internal HashSet<Endpoints> GetTotalRouteEndpoints()
         {
             var endpoints = new HashSet<Endpoints>();
             foreach (var item in _topicRouteCache)

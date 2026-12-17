@@ -22,6 +22,7 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Google.Protobuf.WellKnownTypes;
+using Org.Apache.Rocketmq.Error;
 using Proto = Apache.Rocketmq.V2;
 
 [assembly: InternalsVisibleTo("tests")]
@@ -76,12 +77,29 @@ namespace Org.Apache.Rocketmq
 
         /// <summary>
         /// Sync lite subscription with the server, shared by all lite consumers.
+        ///
+        /// The broker sends the unsubscribe notification back to the proxy that reported the sync, and
+        /// only a proxy holding the telemetry stream can deliver it, so the sync reports to route
+        /// endpoints, which always hold a session, and fails when none is available.
         /// </summary>
         internal async Task<Proto.SyncLiteSubscriptionResponse> SyncLiteSubscription(
             Proto.SyncLiteSubscriptionRequest request, TimeSpan timeout)
         {
-            var invocation = await ClientManager.SyncLiteSubscription(Endpoints, request, timeout);
-            return invocation.Response;
+            var routeEndpoints = GetTotalRouteEndpoints();
+            if (routeEndpoints.Count == 0)
+            {
+                throw new InternalErrorException("no route endpoint is available for lite subscription sync");
+            }
+
+            Proto.SyncLiteSubscriptionResponse response = null;
+            foreach (var endpoints in routeEndpoints)
+            {
+                var invocation = await ClientManager.SyncLiteSubscription(endpoints, request, timeout);
+                response = invocation.Response;
+                StatusChecker.Check(response.Status, request, "");
+            }
+
+            return response;
         }
 
         /// <summary>
