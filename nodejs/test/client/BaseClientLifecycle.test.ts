@@ -120,6 +120,46 @@ function createHarness(options: Partial<BaseClientOptions> = {}) {
   return { client, rpc, logger, streams, meterShutdown };
 }
 
+describe('client properties', () => {
+  it('reports a snapshot in telemetry settings', () => {
+    const properties = { app: 'checkout', region: '中国' };
+    const { client } = createHarness({ clientProperties: properties });
+    properties.app = 'changed';
+    const settings = SettingsPB.deserializeBinary(client.settingsCommand().getSettings()!.serializeBinary());
+    assert.equal(settings.getClientPropertiesMap().get('app'), 'checkout');
+    assert.equal(settings.getClientPropertiesMap().get('region'), '中国');
+  });
+
+  it('rejects invalid properties and enforces encoded size', () => {
+    const create = (clientProperties: Record<string, string>) => createHarness({ clientProperties });
+    assert.throws(() => create(new Map([[ 'app', 'checkout' ]]) as any), /plain object/);
+    assert.throws(() => create([] as any), /plain object/);
+    assert.throws(() => create({ '': 'x' }), /key must not be empty/);
+    assert.throws(() => create({ ['a'.repeat(65)]: 'x' }), /key length must not exceed 64/);
+    assert.throws(() => create({ 'rocketmq.private': 'x' }), /reserved prefix rocketmq/);
+    assert.throws(() => create({ '1invalid': 'x' }), /key must start with a letter/);
+    assert.throws(() => create({ 'invalid\n': 'x' }), /key must start with a letter/);
+    assert.throws(() => create({ key: null as any }), /value must be a string/);
+    assert.throws(() => create({ key: 'x'.repeat(257) }), /value length must not exceed 256/);
+    assert.throws(() => create(Object.fromEntries(Array.from({ length: 33 }, (_, i) => [ `key${i}`, 'x' ]))), /32 entries/);
+    assert.throws(() => create(Object.fromEntries(Array.from({ length: 20 }, (_, i) => [ `key${i}`, '中'.repeat(100) ]))), /4096 bytes/);
+    assert.doesNotThrow(() => create({ key: '' }));
+    const nullPrototypeProperties = Object.create(null);
+    nullPrototypeProperties.key = 'value';
+    assert.doesNotThrow(() => create(nullPrototypeProperties));
+  });
+
+  it('accepts 4096 encoded bytes and rejects 4097', () => {
+    const properties = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [
+      `k${String(i).padStart(2, '0')}`, 'x'.repeat(i === 15 ? 185 : 249),
+    ]));
+    const client = createHarness({ clientProperties: properties }).client;
+    assert.equal(client.settingsCommand().getSettings()!.serializeBinary().length, 4096);
+    properties.k15 += 'x';
+    assert.throws(() => createHarness({ clientProperties: properties }), /4096 bytes/);
+  });
+});
+
 async function startClient(harness: ReturnType<typeof createHarness>, clock: sinon.SinonFakeTimers) {
   const startup = harness.client.startup();
   await clock.tickAsync(0);
@@ -257,6 +297,16 @@ describe('BaseClient lifecycle', () => {
       const assertion = assert.rejects(harness.client.startup(), /permission denied/);
       await clock.tickAsync(0);
       harness.streams[0].receive(new TelemetryCommand().setStatus(buildStatus(Code.FORBIDDEN, 'permission denied')));
+      await assertion;
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it('reports client properties rejected by the server', async () => {
+      const harness = createHarness({ topics: [ 'topic-a' ], clientProperties: { app: 'checkout' } });
+      harness.rpc.queryRoute.resolves(routeResponse(BROKER_A));
+      const assertion = assert.rejects(harness.client.startup(), /BadRequestException:.*40021.*invalid properties/);
+      await clock.tickAsync(0);
+      harness.streams[0].receive(new TelemetryCommand().setStatus(buildStatus(Code.INVALID_CLIENT_PROPERTIES, 'invalid properties')));
       await assertion;
       assert.strictEqual(clock.countTimers(), 0);
     });

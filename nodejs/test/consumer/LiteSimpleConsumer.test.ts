@@ -21,6 +21,7 @@
  */
 
 import * as assert from 'node:assert';
+import * as sinon from 'sinon';
 import {
   Broker as BrokerPB,
   ClientType,
@@ -159,6 +160,21 @@ describe('test/consumer/LiteSimpleConsumer.test.ts', () => {
           .setConsumerGroup('valid-group')
           .build();
       }, /bindTopic has not been set yet/);
+    });
+
+    it('reports client properties configured through the builder', async () => {
+      const startup = sinon.stub(LiteSimpleConsumerImpl.prototype, 'startup').resolves();
+      try {
+        const consumer = await new LiteSimpleConsumerBuilder()
+          .setClientConfiguration({ endpoints: ENDPOINTS, namespace: '', clientProperties: { app: 'checkout' } })
+          .setConsumerGroup('valid-group')
+          .bindTopic('test-bind-topic')
+          .build() as LiteSimpleConsumerImpl;
+        assert.strictEqual(consumer.settingsCommand().getSettings()!.getClientPropertiesMap().get('app'), 'checkout');
+        consumer.getRpcClientManager().close();
+      } finally {
+        startup.restore();
+      }
     });
   });
 

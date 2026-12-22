@@ -71,6 +71,79 @@ const TRANSPORT_RECOVERY_COOLDOWN = 30 * 1000;
 // the caller) instead of hanging forever.
 const DEFAULT_FIRST_SETTINGS_TIMEOUT = 30 * 1000;
 
+const MAX_CLIENT_PROPERTIES_ENTRIES = 32;
+const MAX_CLIENT_PROPERTY_KEY_LENGTH = 64;
+const MAX_CLIENT_PROPERTY_VALUE_LENGTH = 256;
+const MAX_CLIENT_PROPERTIES_TOTAL_SIZE_BYTES = 4 * 1024;
+const RESERVED_CLIENT_PROPERTY_PREFIX = 'rocketmq.';
+const CLIENT_PROPERTY_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9_.-]*$/;
+
+function isPlainObject(value: unknown): value is Record<string, string> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function protobufVarintSize(value: number): number {
+  let size = 1;
+  while (value >= 0x80) {
+    value = Math.floor(value / 0x80);
+    size++;
+  }
+  return size;
+}
+
+function computeClientPropertySize(key: string, value: string): number {
+  const keyBytes = Buffer.byteLength(key, 'utf8');
+  const valueBytes = Buffer.byteLength(value, 'utf8');
+  const entrySize = 1 + protobufVarintSize(keyBytes) + keyBytes
+    + 1 + protobufVarintSize(valueBytes) + valueBytes;
+  return 1 + protobufVarintSize(entrySize) + entrySize;
+}
+
+function validateClientProperties(
+  properties?: Readonly<Record<string, string>>,
+): ReadonlyArray<readonly [string, string]> {
+  if (properties === undefined) {
+    return [];
+  }
+  if (!isPlainObject(properties)) {
+    throw new TypeError('clientProperties must be a plain object');
+  }
+  const entries = Object.entries(properties);
+  if (entries.length > MAX_CLIENT_PROPERTIES_ENTRIES) {
+    throw new RangeError(`clientProperties must not contain more than ${MAX_CLIENT_PROPERTIES_ENTRIES} entries`);
+  }
+  let totalSize = 0;
+  for (const [ key, value ] of entries) {
+    if (typeof value !== 'string') {
+      throw new TypeError('client property value must be a string');
+    }
+    if (key.length === 0) {
+      throw new TypeError('client property key must not be empty');
+    }
+    if (key.length > MAX_CLIENT_PROPERTY_KEY_LENGTH) {
+      throw new RangeError(`client property key length must not exceed ${MAX_CLIENT_PROPERTY_KEY_LENGTH} characters`);
+    }
+    if (!CLIENT_PROPERTY_KEY_PATTERN.test(key)) {
+      throw new TypeError('client property key must start with a letter and contain only letters, digits, dot, underscore or hyphen');
+    }
+    if (key.startsWith(RESERVED_CLIENT_PROPERTY_PREFIX)) {
+      throw new TypeError(`client property key must not use reserved prefix ${RESERVED_CLIENT_PROPERTY_PREFIX}`);
+    }
+    if (value.length > MAX_CLIENT_PROPERTY_VALUE_LENGTH) {
+      throw new RangeError(`client property value length must not exceed ${MAX_CLIENT_PROPERTY_VALUE_LENGTH} characters`);
+    }
+    totalSize += computeClientPropertySize(key, value);
+  }
+  if (totalSize > MAX_CLIENT_PROPERTIES_TOTAL_SIZE_BYTES) {
+    throw new RangeError(`clientProperties encoded size must not exceed ${MAX_CLIENT_PROPERTIES_TOTAL_SIZE_BYTES} bytes`);
+  }
+  return entries;
+}
+
 export interface BaseClientOptions {
   sslEnabled?: boolean;
   /**
@@ -86,6 +159,14 @@ export interface BaseClientOptions {
   requestTimeout?: number;
   logger?: ILogger;
   topics?: string[];
+  /**
+   * Client instance metadata reported in telemetry settings for observability.
+   * Up to 32 entries are allowed, with keys of 1-64 ASCII letters, digits,
+   * dots, underscores or hyphens starting with a letter. The prefix
+   * `rocketmq.` is reserved. Values are limited to 256 characters and the
+   * total protobuf encoded size must not exceed 4096 bytes.
+   */
+  clientProperties?: Readonly<Record<string, string>>;
   /**
    * Message interceptor(s) invoked around send/receive/consume/ack hook points,
    * mirroring the Java client's MessageInterceptor chain.
@@ -109,6 +190,7 @@ export abstract class BaseClient {
   protected readonly endpoints: Endpoints;
   protected readonly isolated = new Map<string, Endpoints>();
   protected readonly requestTimeout: number;
+  readonly #clientProperties: ReadonlyArray<readonly [string, string]>;
   // Internal-only bound for the startup wait on the first server-pushed
   // Settings command. Deliberately NOT part of BaseClientOptions so the
   // public API surface stays unchanged; tests may override it via a cast.
@@ -168,6 +250,7 @@ export abstract class BaseClient {
       }
     }
 
+    this.#clientProperties = validateClientProperties(options.clientProperties);
     this.logger = options.logger ?? getDefaultLogger();
     this.#compositedMessageInterceptor = new CompositedMessageInterceptor([], this.logger);
     this.sslEnabled = options.sslEnabled === true;
@@ -582,7 +665,11 @@ export abstract class BaseClient {
 
   settingsCommand() {
     const command = new TelemetryCommand();
-    command.setSettings(this.getSettings().toProtobuf());
+    const settings = this.getSettings().toProtobuf();
+    for (const [ key, value ] of this.#clientProperties) {
+      settings.getClientPropertiesMap().set(key, value);
+    }
+    command.setSettings(settings);
     return command;
   }
 

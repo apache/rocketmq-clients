@@ -364,6 +364,8 @@ enum Code {
   ILLEGAL_OFFSET = 40019;
   // Format of lite topic is illegal.
   ILLEGAL_LITE_TOPIC = 40020;
+  // Client properties validation failed.
+  INVALID_CLIENT_PROPERTIES = 40021;
 
   // Generic code indicates that the client request lacks valid authentication
   // credentials for the requested resource.
@@ -523,6 +525,15 @@ message Settings {
   UA user_agent = 7;
 
   Metric metric = 8;
+
+  // Application-defined metadata for observability and management, reported
+  // in telemetry settings. Values are untrusted and must not be used for
+  // authentication or authorization.
+  // Maximum 32 entries; keys must match [a-zA-Z][a-zA-Z0-9_.-]* and be
+  // 1-64 characters long. Values may contain up to 256 characters. The
+  // total serialized size must not exceed 4KB. The prefix "rocketmq." is
+  // reserved for system use.
+  map<string, string> client_properties = 9;
 }
 
 message Publishing {

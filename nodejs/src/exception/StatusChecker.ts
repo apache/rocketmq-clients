@@ -49,6 +49,7 @@ export class StatusChecker {
       case Code.ILLEGAL_MESSAGE_GROUP:
       case Code.ILLEGAL_MESSAGE_PROPERTY_KEY:
       case Code.ILLEGAL_LITE_TOPIC:
+      case Code.INVALID_CLIENT_PROPERTIES:
       case Code.INVALID_TRANSACTION_ID:
       case Code.ILLEGAL_MESSAGE_ID:
       case Code.ILLEGAL_FILTER_EXPRESSION:
