@@ -578,6 +578,13 @@ const (
 	Code_ILLEGAL_OFFSET Code = 40019
 	// Format of lite topic is illegal.
 	Code_ILLEGAL_LITE_TOPIC Code = 40020
+	// Client properties validation failed. This error occurs when:
+	// - The number of properties exceeds 32.
+	// - Key length exceeds 64 characters.
+	// - Key does not match the regex pattern: [a-zA-Z][a-zA-Z0-9_.-]*
+	// - Value length exceeds 256 characters.
+	// - Total serialized size exceeds 4KB.
+	Code_INVALID_CLIENT_PROPERTIES Code = 40021
 	// Generic code indicates that the client request lacks valid authentication
 	// credentials for the requested resource.
 	Code_UNAUTHORIZED Code = 40100
@@ -682,6 +689,7 @@ var (
 		40018: "ILLEGAL_POLLING_TIME",
 		40019: "ILLEGAL_OFFSET",
 		40020: "ILLEGAL_LITE_TOPIC",
+		40021: "INVALID_CLIENT_PROPERTIES",
 		40100: "UNAUTHORIZED",
 		40200: "PAYMENT_REQUIRED",
 		40300: "FORBIDDEN",
@@ -737,6 +745,7 @@ var (
 		"ILLEGAL_POLLING_TIME":                40018,
 		"ILLEGAL_OFFSET":                      40019,
 		"ILLEGAL_LITE_TOPIC":                  40020,
+		"INVALID_CLIENT_PROPERTIES":           40021,
 		"UNAUTHORIZED":                        40100,
 		"PAYMENT_REQUIRED":                    40200,
 		"FORBIDDEN":                           40300,
@@ -2261,10 +2270,33 @@ type Settings struct {
 	//	*Settings_Subscription
 	PubSub isSettings_PubSub `protobuf_oneof:"pub_sub"`
 	// User agent details
-	UserAgent     *UA     `protobuf:"bytes,7,opt,name=user_agent,json=userAgent,proto3" json:"user_agent,omitempty"`
-	Metric        *Metric `protobuf:"bytes,8,opt,name=metric,proto3" json:"metric,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	UserAgent *UA     `protobuf:"bytes,7,opt,name=user_agent,json=userAgent,proto3" json:"user_agent,omitempty"`
+	Metric    *Metric `protobuf:"bytes,8,opt,name=metric,proto3" json:"metric,omitempty"`
+	// Application-defined metadata associated with this client instance.
+	// These properties are for observability, troubleshooting, auditing and
+	// management only.
+	//
+	// Constraints:
+	// - Maximum 32 key-value pairs per client instance
+	// - Key length: 1-64 characters, must match pattern [a-zA-Z][a-zA-Z0-9_.-]*
+	// - Value length: 0-256 characters
+	// - Total serialized size: <= 4KB
+	//
+	// Reserved prefix: "rocketmq." for system use.
+	//
+	// Server-side validation:
+	// - Reject with INVALID_CLIENT_PROPERTIES if constraints are violated
+	// - Treat values as untrusted client-declared metadata
+	// - Do NOT use for security decisions (authentication/authorization)
+	//
+	// Lifecycle:
+	// - Reported once during Telemetry stream establishment via TelemetryCommand.settings
+	// - Stored in server-side client runtime
+	// - Discarded when stream/channel is closed
+	// - Exposed via admin query APIs (e.g., producerConnection, consumerConnection)
+	ClientProperties map[string]string `protobuf:"bytes,9,rep,name=client_properties,json=clientProperties,proto3" json:"client_properties,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Settings) Reset() {
@@ -2360,6 +2392,13 @@ func (x *Settings) GetUserAgent() *UA {
 func (x *Settings) GetMetric() *Metric {
 	if x != nil {
 		return x.Metric
+	}
+	return nil
+}
+
+func (x *Settings) GetClientProperties() map[string]string {
+	if x != nil {
+		return x.ClientProperties
 	}
 	return nil
 }
@@ -2846,7 +2885,7 @@ const file_apache_rocketmq_v2_definition_proto_rawDesc = "" +
 	"\blanguage\x18\x01 \x01(\x0e2\x1c.apache.rocketmq.v2.LanguageR\blanguage\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x1a\n" +
 	"\bplatform\x18\x03 \x01(\tR\bplatform\x12\x1a\n" +
-	"\bhostname\x18\x04 \x01(\tR\bhostname\"\xf5\x04\n" +
+	"\bhostname\x18\x04 \x01(\tR\bhostname\"\x9b\x06\n" +
 	"\bSettings\x12D\n" +
 	"\vclient_type\x18\x01 \x01(\x0e2\x1e.apache.rocketmq.v2.ClientTypeH\x01R\n" +
 	"clientType\x88\x01\x01\x12E\n" +
@@ -2859,7 +2898,11 @@ const file_apache_rocketmq_v2_definition_proto_rawDesc = "" +
 	"\fsubscription\x18\x06 \x01(\v2 .apache.rocketmq.v2.SubscriptionH\x00R\fsubscription\x125\n" +
 	"\n" +
 	"user_agent\x18\a \x01(\v2\x16.apache.rocketmq.v2.UAR\tuserAgent\x122\n" +
-	"\x06metric\x18\b \x01(\v2\x1a.apache.rocketmq.v2.MetricR\x06metricB\t\n" +
+	"\x06metric\x18\b \x01(\v2\x1a.apache.rocketmq.v2.MetricR\x06metric\x12_\n" +
+	"\x11client_properties\x18\t \x03(\v22.apache.rocketmq.v2.Settings.ClientPropertiesEntryR\x10clientProperties\x1aC\n" +
+	"\x15ClientPropertiesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
 	"\apub_subB\x0e\n" +
 	"\f_client_typeB\x0f\n" +
 	"\r_access_pointB\x11\n" +
@@ -2953,7 +2996,7 @@ const file_apache_rocketmq_v2_definition_proto_rawDesc = "" +
 	"\bEncoding\x12\x18\n" +
 	"\x14ENCODING_UNSPECIFIED\x10\x00\x12\f\n" +
 	"\bIDENTITY\x10\x01\x12\b\n" +
-	"\x04GZIP\x10\x02*\xa9\v\n" +
+	"\x04GZIP\x10\x02*\xca\v\n" +
 	"\x04Code\x12\x14\n" +
 	"\x10CODE_UNSPECIFIED\x10\x00\x12\b\n" +
 	"\x02OK\x10\xa0\x9c\x01\x12\x16\n" +
@@ -2978,7 +3021,8 @@ const file_apache_rocketmq_v2_definition_proto_rawDesc = "" +
 	"\x12CLIENT_ID_REQUIRED\x10Ѹ\x02\x12\x1a\n" +
 	"\x14ILLEGAL_POLLING_TIME\x10Ҹ\x02\x12\x14\n" +
 	"\x0eILLEGAL_OFFSET\x10Ӹ\x02\x12\x18\n" +
-	"\x12ILLEGAL_LITE_TOPIC\x10Ը\x02\x12\x12\n" +
+	"\x12ILLEGAL_LITE_TOPIC\x10Ը\x02\x12\x1f\n" +
+	"\x19INVALID_CLIENT_PROPERTIES\x10ո\x02\x12\x12\n" +
 	"\fUNAUTHORIZED\x10\xa4\xb9\x02\x12\x16\n" +
 	"\x10PAYMENT_REQUIRED\x10\x88\xba\x02\x12\x0f\n" +
 	"\tFORBIDDEN\x10\xec\xba\x02\x12\x0f\n" +
@@ -3050,7 +3094,7 @@ func file_apache_rocketmq_v2_definition_proto_rawDescGZIP() []byte {
 }
 
 var file_apache_rocketmq_v2_definition_proto_enumTypes = make([]protoimpl.EnumInfo, 14)
-var file_apache_rocketmq_v2_definition_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_apache_rocketmq_v2_definition_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_apache_rocketmq_v2_definition_proto_goTypes = []any{
 	(TransactionResolution)(0),    // 0: apache.rocketmq.v2.TransactionResolution
 	(TransactionSource)(0),        // 1: apache.rocketmq.v2.TransactionSource
@@ -3089,16 +3133,17 @@ var file_apache_rocketmq_v2_definition_proto_goTypes = []any{
 	(*Metric)(nil),                // 34: apache.rocketmq.v2.Metric
 	(*OffsetOption)(nil),          // 35: apache.rocketmq.v2.OffsetOption
 	nil,                           // 36: apache.rocketmq.v2.Message.UserPropertiesEntry
-	(*durationpb.Duration)(nil),   // 37: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 38: google.protobuf.Timestamp
+	nil,                           // 37: apache.rocketmq.v2.Settings.ClientPropertiesEntry
+	(*durationpb.Duration)(nil),   // 38: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 39: google.protobuf.Timestamp
 }
 var file_apache_rocketmq_v2_definition_proto_depIdxs = []int32{
 	3,  // 0: apache.rocketmq.v2.FilterExpression.type:type_name -> apache.rocketmq.v2.FilterType
 	16, // 1: apache.rocketmq.v2.RetryPolicy.exponential_backoff:type_name -> apache.rocketmq.v2.ExponentialBackoff
 	17, // 2: apache.rocketmq.v2.RetryPolicy.customized_backoff:type_name -> apache.rocketmq.v2.CustomizedBackoff
-	37, // 3: apache.rocketmq.v2.ExponentialBackoff.initial:type_name -> google.protobuf.Duration
-	37, // 4: apache.rocketmq.v2.ExponentialBackoff.max:type_name -> google.protobuf.Duration
-	37, // 5: apache.rocketmq.v2.CustomizedBackoff.next:type_name -> google.protobuf.Duration
+	38, // 3: apache.rocketmq.v2.ExponentialBackoff.initial:type_name -> google.protobuf.Duration
+	38, // 4: apache.rocketmq.v2.ExponentialBackoff.max:type_name -> google.protobuf.Duration
+	38, // 5: apache.rocketmq.v2.CustomizedBackoff.next:type_name -> google.protobuf.Duration
 	18, // 6: apache.rocketmq.v2.SubscriptionEntry.topic:type_name -> apache.rocketmq.v2.Resource
 	14, // 7: apache.rocketmq.v2.SubscriptionEntry.expression:type_name -> apache.rocketmq.v2.FilterExpression
 	4,  // 8: apache.rocketmq.v2.Endpoints.scheme:type_name -> apache.rocketmq.v2.AddressScheme
@@ -3112,11 +3157,11 @@ var file_apache_rocketmq_v2_definition_proto_depIdxs = []int32{
 	24, // 16: apache.rocketmq.v2.SystemProperties.body_digest:type_name -> apache.rocketmq.v2.Digest
 	8,  // 17: apache.rocketmq.v2.SystemProperties.body_encoding:type_name -> apache.rocketmq.v2.Encoding
 	5,  // 18: apache.rocketmq.v2.SystemProperties.message_type:type_name -> apache.rocketmq.v2.MessageType
-	38, // 19: apache.rocketmq.v2.SystemProperties.born_timestamp:type_name -> google.protobuf.Timestamp
-	38, // 20: apache.rocketmq.v2.SystemProperties.store_timestamp:type_name -> google.protobuf.Timestamp
-	38, // 21: apache.rocketmq.v2.SystemProperties.delivery_timestamp:type_name -> google.protobuf.Timestamp
-	37, // 22: apache.rocketmq.v2.SystemProperties.invisible_duration:type_name -> google.protobuf.Duration
-	37, // 23: apache.rocketmq.v2.SystemProperties.orphaned_transaction_recovery_duration:type_name -> google.protobuf.Duration
+	39, // 19: apache.rocketmq.v2.SystemProperties.born_timestamp:type_name -> google.protobuf.Timestamp
+	39, // 20: apache.rocketmq.v2.SystemProperties.store_timestamp:type_name -> google.protobuf.Timestamp
+	39, // 21: apache.rocketmq.v2.SystemProperties.delivery_timestamp:type_name -> google.protobuf.Timestamp
+	38, // 22: apache.rocketmq.v2.SystemProperties.invisible_duration:type_name -> google.protobuf.Duration
+	38, // 23: apache.rocketmq.v2.SystemProperties.orphaned_transaction_recovery_duration:type_name -> google.protobuf.Duration
 	26, // 24: apache.rocketmq.v2.SystemProperties.dead_letter_queue:type_name -> apache.rocketmq.v2.DeadLetterQueue
 	18, // 25: apache.rocketmq.v2.Message.topic:type_name -> apache.rocketmq.v2.Resource
 	36, // 26: apache.rocketmq.v2.Message.user_properties:type_name -> apache.rocketmq.v2.Message.UserPropertiesEntry
@@ -3127,22 +3172,23 @@ var file_apache_rocketmq_v2_definition_proto_depIdxs = []int32{
 	7,  // 31: apache.rocketmq.v2.Settings.client_type:type_name -> apache.rocketmq.v2.ClientType
 	21, // 32: apache.rocketmq.v2.Settings.access_point:type_name -> apache.rocketmq.v2.Endpoints
 	15, // 33: apache.rocketmq.v2.Settings.backoff_policy:type_name -> apache.rocketmq.v2.RetryPolicy
-	37, // 34: apache.rocketmq.v2.Settings.request_timeout:type_name -> google.protobuf.Duration
+	38, // 34: apache.rocketmq.v2.Settings.request_timeout:type_name -> google.protobuf.Duration
 	32, // 35: apache.rocketmq.v2.Settings.publishing:type_name -> apache.rocketmq.v2.Publishing
 	33, // 36: apache.rocketmq.v2.Settings.subscription:type_name -> apache.rocketmq.v2.Subscription
 	30, // 37: apache.rocketmq.v2.Settings.user_agent:type_name -> apache.rocketmq.v2.UA
 	34, // 38: apache.rocketmq.v2.Settings.metric:type_name -> apache.rocketmq.v2.Metric
-	18, // 39: apache.rocketmq.v2.Publishing.topics:type_name -> apache.rocketmq.v2.Resource
-	18, // 40: apache.rocketmq.v2.Subscription.group:type_name -> apache.rocketmq.v2.Resource
-	19, // 41: apache.rocketmq.v2.Subscription.subscriptions:type_name -> apache.rocketmq.v2.SubscriptionEntry
-	37, // 42: apache.rocketmq.v2.Subscription.long_polling_timeout:type_name -> google.protobuf.Duration
-	21, // 43: apache.rocketmq.v2.Metric.endpoints:type_name -> apache.rocketmq.v2.Endpoints
-	13, // 44: apache.rocketmq.v2.OffsetOption.policy:type_name -> apache.rocketmq.v2.OffsetOption.Policy
-	45, // [45:45] is the sub-list for method output_type
-	45, // [45:45] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	37, // 39: apache.rocketmq.v2.Settings.client_properties:type_name -> apache.rocketmq.v2.Settings.ClientPropertiesEntry
+	18, // 40: apache.rocketmq.v2.Publishing.topics:type_name -> apache.rocketmq.v2.Resource
+	18, // 41: apache.rocketmq.v2.Subscription.group:type_name -> apache.rocketmq.v2.Resource
+	19, // 42: apache.rocketmq.v2.Subscription.subscriptions:type_name -> apache.rocketmq.v2.SubscriptionEntry
+	38, // 43: apache.rocketmq.v2.Subscription.long_polling_timeout:type_name -> google.protobuf.Duration
+	21, // 44: apache.rocketmq.v2.Metric.endpoints:type_name -> apache.rocketmq.v2.Endpoints
+	13, // 45: apache.rocketmq.v2.OffsetOption.policy:type_name -> apache.rocketmq.v2.OffsetOption.Policy
+	46, // [46:46] is the sub-list for method output_type
+	46, // [46:46] is the sub-list for method input_type
+	46, // [46:46] is the sub-list for extension type_name
+	46, // [46:46] is the sub-list for extension extendee
+	0,  // [0:46] is the sub-list for field type_name
 }
 
 func init() { file_apache_rocketmq_v2_definition_proto_init() }
@@ -3173,7 +3219,7 @@ func file_apache_rocketmq_v2_definition_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_apache_rocketmq_v2_definition_proto_rawDesc), len(file_apache_rocketmq_v2_definition_proto_rawDesc)),
 			NumEnums:      14,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
