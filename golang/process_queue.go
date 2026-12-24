@@ -367,7 +367,7 @@ func (dpq *defaultProcessQueue) drop() {
 }
 
 func (dpq *defaultProcessQueue) expired() bool {
-	longPollingTimeout := dpq.consumer.pcSettings.longPollingTimeout
+	longPollingTimeout := dpq.consumer.pcSettings.pollingTimeout()
 	requestTimeout := dpq.consumer.pcSettings.requestTimeout
 	maxIdleDuration := ((longPollingTimeout + requestTimeout) * 3).Nanoseconds()
 	idleDuration := time.Now().UnixNano() - dpq.activityNanoTime.Load()
@@ -449,7 +449,7 @@ func (dpq *defaultProcessQueue) receiveMessageImmediatelyWithAttemptId(attemptId
 
 	endpoints := dpq.mq.Broker.Endpoints
 	batchSize := dpq.getReceptionBatchSize()
-	longPollingTimeout := dpq.consumer.pcSettings.longPollingTimeout
+	longPollingTimeout := dpq.consumer.pcSettings.pollingTimeout()
 	request := dpq.consumer.pushConsumerExtension.WrapReceiveMessageRequest(int(batchSize), dpq.mq, dpq.filterExpression, longPollingTimeout)
 	// The process queue owns the attempt id, so a retry carries the same id the server may already have served.
 	request.AttemptId = &attemptId
@@ -501,6 +501,8 @@ func (dpq *defaultProcessQueue) receiveMessageImmediatelyWithAttemptId(attemptId
 func (dpq *defaultProcessQueue) getReceptionBatchSize() int32 {
 	bufferSize := float64(dpq.consumer.cacheMessageCountThresholdPerQueue() - dpq.cachedMessagesNums.Load())
 	bufferSize = math.Max(float64(bufferSize), 1)
+	dpq.consumer.pcSettings.mu.RLock()
+	defer dpq.consumer.pcSettings.mu.RUnlock()
 	return int32(math.Min(bufferSize, float64(dpq.consumer.pcSettings.receiveBatchSize)))
 }
 
