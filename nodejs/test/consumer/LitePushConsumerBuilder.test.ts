@@ -184,15 +184,16 @@ describe('LitePushConsumerBuilder', () => {
 
     it('should accept valid configuration and build', async () => {
       const builder = new LitePushConsumerBuilder();
-      builder.setClientConfiguration(createMockClientConfig());
+      builder.setClientConfiguration({ ...createMockClientConfig(), clientProperties: { app: 'checkout' } });
       builder.setConsumerGroup('test-group');
       builder.setMessageListener(createMockMessageListener());
       builder.bindTopic('test-topic');
 
       const startup = sinon.stub(LitePushConsumerImpl.prototype, 'startup').resolves();
       try {
-        const consumer = await builder.build();
+        const consumer = await builder.build() as LitePushConsumerImpl;
         assert.ok(consumer instanceof LitePushConsumerImpl);
+        assert.strictEqual(consumer.settingsCommand().getSettings()!.getClientPropertiesMap().get('app'), 'checkout');
         consumer.getRpcClientManager().close();
         sinon.assert.calledOnce(startup);
         assert.strictEqual(startup.firstCall.thisValue, consumer);

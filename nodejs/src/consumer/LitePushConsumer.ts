@@ -267,6 +267,7 @@ export class LitePushConsumerBuilder {
       sslEnabled: this.options.sslEnabled,
       sessionCredentials: this.options.sessionCredentials,
       requestTimeout: this.options.requestTimeout,
+      clientProperties: this.options.clientProperties,
       logger: this.options.logger,
       maxCacheMessageCount: this.options.maxCacheMessageCount,
       maxCacheMessageSizeInBytes: this.options.maxCacheMessageSizeInBytes,
