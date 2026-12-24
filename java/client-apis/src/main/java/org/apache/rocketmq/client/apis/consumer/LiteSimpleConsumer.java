@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.message.MessageView;
 
@@ -91,6 +92,22 @@ public interface LiteSimpleConsumer extends Closeable {
      * @param messageView special message view with handle want to ack.
      */
     void ack(MessageView messageView) throws ClientException;
+
+    /**
+     * Ack message to server asynchronously, server commit this message.
+     *
+     * <p>Duplicate ack request does not take effect and the returned future completes exceptionally.
+     *
+     * <p>The returned future is completed on an internal client executor shared with the result
+     * delivery of {@link #receive(int, Duration)}. The pool is sized at
+     * {@link Runtime#availableProcessors()} threads per client with an unbounded queue. Avoid
+     * blocking operations in callbacks chained onto it; chain them on your own executor for heavy
+     * or blocking work.
+     *
+     * @param messageView special message view with handle want to ack.
+     * @return future of the ack request.
+     */
+    CompletableFuture<Void> ackAsync(MessageView messageView);
 
     /**
      * Changes the invisible duration of a specified message synchronously.

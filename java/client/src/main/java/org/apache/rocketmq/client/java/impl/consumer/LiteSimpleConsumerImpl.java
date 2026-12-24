@@ -109,11 +109,6 @@ public class LiteSimpleConsumerImpl extends SimpleConsumerImpl implements LiteSi
     }
 
     @Override
-    public CompletableFuture<Void> ackAsync(MessageView messageView) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
     public CompletableFuture<Void> changeInvisibleDurationAsync(MessageView messageView, Duration invisibleDuration) {
         throw new UnsupportedOperationException();
     }
