@@ -277,9 +277,14 @@ type defaultClient struct {
 	clientImpl                    isClient
 	ReceiveReconnect              bool
 	notifyUnsubscribeLiteFunc     func(*v2.NotifyUnsubscribeLiteCommand)
+	clientProperties              map[string]string
 }
 
 var NewClient = func(config *Config, opts ...ClientOption) (Client, error) {
+	clientProperties, err := validateClientProperties(config.ClientProperties)
+	if err != nil {
+		return nil, err
+	}
 	endpoints, err := utils.ParseTarget(config.Endpoint)
 	if err != nil {
 		return nil, err
@@ -289,6 +294,7 @@ var NewClient = func(config *Config, opts ...ClientOption) (Client, error) {
 		opts:                          defaultNSOptions,
 		clientID:                      utils.GenClientID(),
 		accessPoint:                   endpoints,
+		clientProperties:              clientProperties,
 		messageInterceptors:           make([]MessageInterceptor, 0),
 		endpointsTelemetryClientTable: make(map[string]*defaultClientSession),
 		on:                            *atomic.NewBool(true),
@@ -307,6 +313,10 @@ var NewClient = func(config *Config, opts ...ClientOption) (Client, error) {
 }
 
 var NewClientConcrete = func(config *Config, opts ...ClientOption) (*defaultClient, error) {
+	clientProperties, err := validateClientProperties(config.ClientProperties)
+	if err != nil {
+		return nil, err
+	}
 	endpoints, err := utils.ParseTarget(config.Endpoint)
 	if err != nil {
 		return nil, err
@@ -316,6 +326,7 @@ var NewClientConcrete = func(config *Config, opts ...ClientOption) (*defaultClie
 		opts:                          defaultNSOptions,
 		clientID:                      utils.GenClientID(),
 		accessPoint:                   endpoints,
+		clientProperties:              clientProperties,
 		messageInterceptors:           make([]MessageInterceptor, 0),
 		endpointsTelemetryClientTable: make(map[string]*defaultClientSession),
 		on:                            *atomic.NewBool(true),
@@ -572,6 +583,12 @@ func (cli *defaultClient) getSettingsCommand() *v2.TelemetryCommand {
 		return nil
 	}
 	settings := cli.settings.toProtobuf()
+	if settings.ClientProperties == nil {
+		settings.ClientProperties = make(map[string]string, len(cli.clientProperties))
+	}
+	for key, value := range cli.clientProperties {
+		settings.ClientProperties[key] = value
+	}
 	return &v2.TelemetryCommand{
 		Command: &v2.TelemetryCommand_Settings{
 			Settings: settings,
