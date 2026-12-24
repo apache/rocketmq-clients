@@ -64,7 +64,7 @@ func (lpc *litePushConsumerSettings) GetRequestTimeout() time.Duration {
 
 // GetRetryPolicy implements ClientSettings
 func (lpc *litePushConsumerSettings) GetRetryPolicy() *v2.RetryPolicy {
-	return lpc.pushConsumerSettings.retryPolicy
+	return lpc.pushConsumerSettings.GetRetryPolicy()
 }
 
 // applySettingsCommand implements ClientSettings
@@ -112,7 +112,7 @@ func (lpc *litePushConsumerSettings) toProtobuf() *v2.Settings {
 		Subscription: &v2.Subscription{
 			Group:              lpc.groupName,
 			Subscriptions:      subscriptions,
-			LongPollingTimeout: durationpb.New(lpc.longPollingTimeout),
+			LongPollingTimeout: durationpb.New(lpc.pollingTimeout()),
 		},
 	}
 	settings := &v2.Settings{

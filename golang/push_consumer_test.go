@@ -276,3 +276,31 @@ func TestPredefinedConsumerResults(t *testing.T) {
 		t.Errorf("FAILURE.Type = %v, want %v", FAILURE.Type, ConsumerResultTypeFailure)
 	}
 }
+
+func TestPushSettingsPublishImmutableRetryPolicy(t *testing.T) {
+	pc := &pushConsumerSettings{retryPolicy: &v2.RetryPolicy{MaxAttempts: 5}}
+	old := pc.GetRetryPolicy()
+	command := &v2.Settings{
+		PubSub:        &v2.Settings_Subscription{Subscription: &v2.Subscription{}},
+		BackoffPolicy: &v2.RetryPolicy{MaxAttempts: 7, Strategy: &v2.RetryPolicy_CustomizedBackoff{CustomizedBackoff: &v2.CustomizedBackoff{}}},
+	}
+	if err := pc.applySettingsCommand(command); err != nil {
+		t.Fatal(err)
+	}
+	command.BackoffPolicy.MaxAttempts = 9
+	if old.GetMaxAttempts() != 5 || pc.GetRetryPolicy().GetMaxAttempts() != 7 {
+		t.Fatal("retry policy aliased")
+	}
+}
+
+func TestPushReceivePollingTimeout(t *testing.T) {
+	pc := &defaultPushConsumer{pcSettings: &pushConsumerSettings{longPollingTimeout: 20 * time.Second}}
+	for _, tt := range []struct{ limit, want time.Duration }{
+		{0, 20}, {-1, 20}, {5, 5}, {30, 20},
+	} {
+		pc.awaitDuration = tt.limit * time.Second
+		if got := pc.receivePollingTimeout(); got != tt.want*time.Second {
+			t.Errorf("limit %ds: got %s, want %ds", tt.limit, got, tt.want)
+		}
+	}
+}

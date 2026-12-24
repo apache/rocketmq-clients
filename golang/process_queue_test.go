@@ -350,3 +350,63 @@ func TestForwardToDeadLetterQueueForgivesInvalidReceiptHandle(t *testing.T) {
 		t.Fatalf("expected the forward to be abandoned without a retry, got %d attempts", got)
 	}
 }
+
+type checkHandoffService struct {
+	discardConsumeService
+	check func()
+}
+
+func (s checkHandoffService) consume(ProcessQueue, []*MessageView) { s.check() }
+
+// A poll admitted before shutdown can still return a message. Keep its RPC alive
+// and wait for the handoff before closing the consumption executor.
+func TestPushStopDrainsInflightReceive(t *testing.T) {
+	pc, queue, manager := newSettlementTestProcessQueue(t)
+	defer queue.drop()
+	pc.consumerService = checkHandoffService{check: func() {
+		if pc.inflightRequestCountInterceptor.getInflightReceiveRequestCount() != 1 {
+			t.Error("receive released before executor handoff")
+		}
+	}}
+	pc.awaitDuration = 5 * time.Second
+	pc.pcSettings.longPollingTimeout = 20 * time.Second
+	entered := make(chan context.Context, 1)
+	release := make(chan struct{})
+	manager.EXPECT().ReceiveMessage(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ *v2.Endpoints, req *v2.ReceiveMessageRequest) (v2.MessagingService_ReceiveMessageClient, error) {
+			if req.GetLongPollingTimeout().AsDuration() != pc.awaitDuration || !req.GetAutoRenew() {
+				t.Errorf("unexpected poll: %v", req)
+			}
+			entered <- ctx
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			msg := &v2.Message{Topic: queue.mq.Topic, SystemProperties: &v2.SystemProperties{
+				MessageId: "last", BodyEncoding: v2.Encoding_IDENTITY,
+			}, Body: []byte("last")}
+			return &scriptedReceiveStream{responses: []*v2.ReceiveMessageResponse{
+				{Content: &v2.ReceiveMessageResponse_Message{Message: msg}},
+				receiveStatusResponse(v2.Code_OK),
+			}}, nil
+		})
+	queue.fetchMessageImmediately()
+	select {
+	case ctx := <-entered:
+		pc.stopReceiving()
+		if ctx.Err() != nil {
+			t.Error("stop cancelled an admitted receive")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("receive did not start")
+	}
+	close(release)
+	queue.fetchMessageImmediately()
+	if err := pc.waitingReceiveRequestFinished(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pc.receivedMessagesQuantity.Load(); got != 1 {
+		t.Fatalf("received %d messages, want 1", got)
+	}
+}
