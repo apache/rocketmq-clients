@@ -134,6 +134,8 @@ func WithPushSubscriptionExpressions(subscriptionExpressions map[string]*FilterE
 	})
 }
 
+// WithPushAwaitDuration caps the long poll requested from the server.
+// A non-positive value keeps the server setting. The RPC retains its network timeout.
 func WithPushAwaitDuration(awaitDuration time.Duration) PushConsumerOption {
 	return newFuncPushConsumerOption(func(o *pushConsumerOptions) {
 		o.awaitDuration = awaitDuration

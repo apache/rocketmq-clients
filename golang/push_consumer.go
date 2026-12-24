@@ -68,6 +68,7 @@ type defaultPushConsumer struct {
 	consumptionOkQuantity    atomic.Int64
 	consumptionErrorQuantity atomic.Int64
 
+	receiveMu                       sync.Mutex
 	stopping                        atomic.Bool
 	inflightRequestCountInterceptor *defultInflightRequestCountInterceptor
 
@@ -219,6 +220,14 @@ func (pc *defaultPushConsumer) wrapAckMessageRequest(messageView *MessageView) *
 
 func (pc *defaultPushConsumer) GetGroupName() string {
 	return pc.groupName
+}
+
+func (pc *defaultPushConsumer) receivePollingTimeout() time.Duration {
+	server := pc.pcSettings.pollingTimeout()
+	if pc.awaitDuration > 0 && pc.awaitDuration < server {
+		return pc.awaitDuration
+	}
+	return server
 }
 
 func (pc *defaultPushConsumer) receiveMessage(ctx context.Context, request *v2.ReceiveMessageRequest, messageQueue *v2.MessageQueue, timeout time.Duration) ([]*MessageView, error) {
@@ -540,7 +549,7 @@ func (pc *defaultPushConsumer) dropProcessQueue(mqstr utils.MessageQueueStr) {
  */
 func (pc *defaultPushConsumer) GracefulStop() error {
 	// step 1 and 2
-	pc.stopping.Store(true)
+	pc.stopReceiving()
 
 	// step 3
 	pc.cli.log.Infof("Waiting for the inflight receive requests to be finished, clientId=%s", pc.cli.clientID)
@@ -557,6 +566,25 @@ func (pc *defaultPushConsumer) GracefulStop() error {
 
 	// step 6
 	return pc.cli.GracefulStop()
+}
+
+// Register the receive before stopReceiving can observe an empty queue.
+func (pc *defaultPushConsumer) beginReceive() bool {
+	pc.receiveMu.Lock()
+	defer pc.receiveMu.Unlock()
+	if pc.stopping.Load() {
+		return false
+	}
+	pc.cli.doBefore(MessageHookPoints_RECEIVE, nil)
+	return true
+}
+
+// Stop admitting receives. Cancelling an active RPC can leave a broker poll
+// that takes a message after shutdown and hides it until its lease expires.
+func (pc *defaultPushConsumer) stopReceiving() {
+	pc.receiveMu.Lock()
+	defer pc.receiveMu.Unlock()
+	pc.stopping.Store(true)
 }
 
 func (pc *defaultPushConsumer) waitingReceiveRequestFinished() error {

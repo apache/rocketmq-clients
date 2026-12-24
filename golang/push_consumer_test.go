@@ -292,3 +292,15 @@ func TestPushSettingsPublishImmutableRetryPolicy(t *testing.T) {
 		t.Fatal("retry policy aliased")
 	}
 }
+
+func TestPushReceivePollingTimeout(t *testing.T) {
+	pc := &defaultPushConsumer{pcSettings: &pushConsumerSettings{longPollingTimeout: 20 * time.Second}}
+	for _, tt := range []struct{ limit, want time.Duration }{
+		{0, 20}, {-1, 20}, {5, 5}, {30, 20},
+	} {
+		pc.awaitDuration = tt.limit * time.Second
+		if got := pc.receivePollingTimeout(); got != tt.want*time.Second {
+			t.Errorf("limit %ds: got %s, want %ds", tt.limit, got, tt.want)
+		}
+	}
+}
