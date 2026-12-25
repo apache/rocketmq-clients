@@ -489,6 +489,9 @@ class Producer(Client):
         settings.user_agent.platform = Misc.get_os_description()
         settings.user_agent.hostname = Misc.get_local_ip()
         settings.metric.on = False
+        settings.client_properties.update(
+            self.client_configuration.client_properties
+        )
 
         cmd = TelemetryCommand()
         cmd.settings.CopyFrom(settings)

@@ -51,6 +51,7 @@ class MessagingResultChecker:
             or code == Code.ILLEGAL_MESSAGE_GROUP
             or code == Code.ILLEGAL_LITE_TOPIC
             or code == Code.ILLEGAL_MESSAGE_PROPERTY_KEY
+            or code == Code.INVALID_CLIENT_PROPERTIES
             or code == Code.INVALID_TRANSACTION_ID
             or code == Code.ILLEGAL_MESSAGE_ID
             or code == Code.ILLEGAL_FILTER_EXPRESSION
