@@ -215,8 +215,9 @@ func (fcs *fifoConsumeService) consumeIteratively(pq ProcessQueue, messageViewsP
 			sugarBaseLogger.Errorf("[Bug] Exception raised in consumption callback, clientId=%s", fcs.clientId)
 			return
 		}
-		pq.eraseFifoMessage(mv, result)
-		fcs.consumeIteratively(pq, messageViewsPtr, ptr+1)
+		pq.eraseFifoMessage(mv, result, func(ConsumerResult) {
+			fcs.consumeIteratively(pq, messageViewsPtr, ptr+1)
+		})
 	})
 }
 
@@ -273,25 +274,26 @@ func (lcs *liteFifoConsumeService) consumeIteratively(pq ProcessQueue, messageVi
 			sugarBaseLogger.Errorf("[Bug] Exception raised in consumption callback, clientId=%s", lcs.clientId)
 			return
 		}
-		pq.eraseFifoMessage(mv, result)
-		if result.Type == ConsumerResultTypeSuspend {
-			// Suspend all messages with the same liteTopic in this batch
-			newMsgList := make([]*MessageView, 0)
-			for i := ptr + 1; i < len(messageViews); i++ {
-				msgView := messageViews[i]
-				if msgView.GetLiteTopic() == mv.GetLiteTopic() {
-					pq.eraseFifoMessage(msgView, result)
-				} else {
-					newMsgList = append(newMsgList, msgView)
+		pq.eraseFifoMessage(mv, result, func(finalResult ConsumerResult) {
+			if finalResult.Type == ConsumerResultTypeSuspend {
+				// Suspend all messages with the same liteTopic in this batch
+				newMsgList := make([]*MessageView, 0)
+				for i := ptr + 1; i < len(messageViews); i++ {
+					msgView := messageViews[i]
+					if msgView.GetLiteTopic() == mv.GetLiteTopic() {
+						pq.eraseFifoMessage(msgView, finalResult, nil)
+					} else {
+						newMsgList = append(newMsgList, msgView)
+					}
 				}
+				// Continue processing remaining messages with different liteTopic
+				if len(newMsgList) > 0 {
+					lcs.consumeIteratively(pq, &newMsgList, 0)
+				}
+			} else {
+				lcs.consumeIteratively(pq, messageViewsPtr, ptr+1)
 			}
-			// Continue processing remaining messages with different liteTopic
-			if len(newMsgList) > 0 {
-				lcs.consumeIteratively(pq, &newMsgList, 0)
-			}
-		} else {
-			lcs.consumeIteratively(pq, messageViewsPtr, ptr+1)
-		}
+		})
 	})
 }
 
@@ -320,7 +322,7 @@ func (lscs *liteStandardConsumeService) consume(pq ProcessQueue, messageViews []
 				return
 			}
 			// Settle through the fifo path to retry locally on failure, avoiding frequent server requests.
-			pq.eraseFifoMessage(mv, result)
+			pq.eraseFifoMessage(mv, result, nil)
 		})
 	}
 }
