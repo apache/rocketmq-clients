@@ -36,7 +36,7 @@ type ProcessQueue interface {
 	discardMessage(*MessageView)
 	eraseMessage(*MessageView, ConsumerResult)
 	discardFifoMessage(*MessageView)
-	eraseFifoMessage(*MessageView, ConsumerResult)
+	eraseFifoMessage(*MessageView, ConsumerResult, func(ConsumerResult))
 }
 
 const (
@@ -68,8 +68,15 @@ func (dpq *defaultProcessQueue) discardFifoMessage(mv *MessageView) {
 	dpq.forwardToDeadLetterQueue(mv, func(error) { dpq.evictCacheMessage(mv) })
 }
 
-func (dpq *defaultProcessQueue) eraseFifoMessage(mv *MessageView, result ConsumerResult) {
+func (dpq *defaultProcessQueue) eraseFifoMessage(mv *MessageView, result ConsumerResult, callback func(ConsumerResult)) {
 	result = dpq.convertSuspendResultIfNeeded(result)
+
+	onDone := func(error) {
+		dpq.evictCacheMessage(mv)
+		if callback != nil {
+			callback(result)
+		}
+	}
 
 	retryPolicy := dpq.consumer.pcSettings.GetRetryPolicy()
 	maxAttempts := retryPolicy.MaxAttempts
@@ -83,18 +90,18 @@ func (dpq *defaultProcessQueue) eraseFifoMessage(mv *MessageView, result Consume
 		nextAttemptDelay := utils.GetNextAttemptDelay(retryPolicy, int(attempt))
 		mv.deliveryAttempt += 1
 		attempt = mv.deliveryAttempt
-		dpq.consumer.cli.log.Debugf("Prepare to redeliver the fifo message because of the consumption failure, maxAttempt={},"+
+		dpq.consumer.cli.log.Debugf("Prepare to redeliver the fifo message because of the consumption failure, maxAttempt=%d,"+
 			" attempt=%d, mq=%s, messageId=%s, nextAttemptDelay=%v, clientId=%s", maxAttempts, attempt, dpq.mqstr,
 			messageId, nextAttemptDelay, clientId)
 		service.consumeWithDuration(mv, nextAttemptDelay, func(result0 ConsumerResult, err0 error) {
-			dpq.eraseFifoMessage(mv, result0)
+			dpq.eraseFifoMessage(mv, result0, callback)
 		})
 		return
 	}
 
 	// Handle SUCCESS result
 	if result.Type == ConsumerResultTypeSuccess {
-		dpq.ackMessage(mv, func(error) { dpq.evictCacheMessage(mv) })
+		dpq.ackMessage(mv, onDone)
 		return
 	}
 
@@ -102,14 +109,14 @@ func (dpq *defaultProcessQueue) eraseFifoMessage(mv *MessageView, result Consume
 	if result.Type == ConsumerResultTypeSuspend {
 		dpq.consumer.cli.log.Infof("Suspend consumption, consumerGroup=%s, topic=%s, liteTopic=%s, messageId=%s, suspendTime=%v",
 			dpq.consumer.groupName, mv.topic, mv.GetLiteTopic(), messageId, result.suspendTime)
-		dpq.changeInvisibleDuration(mv, result.suspendTime, 1, func(error) { dpq.evictCacheMessage(mv) })
+		dpq.changeInvisibleDuration(mv, result.suspendTime, 1, onDone)
 		return
 	}
 
 	// Handle FAILURE result without retry (final failure)
 	dpq.consumer.cli.log.Infof("Failed to consume fifo message finally, run out of attempt times, maxAttempts=%d, "+
 		"attempt=%d, mq=%s, messageId=%s, clientId=%s", maxAttempts, attempt, dpq.mqstr, messageId, clientId)
-	dpq.forwardToDeadLetterQueue(mv, func(error) { dpq.evictCacheMessage(mv) })
+	dpq.forwardToDeadLetterQueue(mv, onDone)
 }
 
 func (dpq *defaultProcessQueue) convertSuspendResultIfNeeded(result ConsumerResult) ConsumerResult {
