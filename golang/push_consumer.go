@@ -412,15 +412,18 @@ func (pc *defaultPushConsumer) Start() error {
 // createConsumeService picks the consume service by the client type and the fifo
 // flag pushed by the server, which is already applied once the client starts up.
 func (pc *defaultPushConsumer) createConsumeService(threadPool *simpleThreadPool) ConsumeService {
+	pc.pcSettings.mu.RLock()
+	fifo := pc.pcSettings.isFifo
+	pc.pcSettings.mu.RUnlock()
 	isLite := pc.pcSettings.GetClientType() == v2.ClientType_LITE_PUSH_CONSUMER
 	switch {
-	case isLite && pc.pcSettings.isFifo:
+	case isLite && fifo:
 		pc.cli.log.Infof("Create Lite FIFO consume service, consumerGroup=%s, clientId=%s, enableFifoConsumeAccelerator=%t", pc.cli.config.ConsumerGroup, pc.cli.clientID, pc.pcOpts.enableFifoConsumeAccelerator)
 		return NewLiteFifoConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli, pc.pcOpts.enableFifoConsumeAccelerator)
 	case isLite:
 		pc.cli.log.Infof("Create Lite standard consume service, consumerGroup=%s, clientId=%s", pc.cli.config.ConsumerGroup, pc.cli.clientID)
 		return NewLiteStandardConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli)
-	case pc.pcSettings.isFifo:
+	case fifo:
 		pc.cli.log.Infof("Create FIFO consume service, consumerGroup=%s, clientId=%s, enableFifoConsumeAccelerator=%t", pc.cli.config.ConsumerGroup, pc.cli.clientID, pc.pcOpts.enableFifoConsumeAccelerator)
 		return NewFiFoConsumeService(pc.cli.clientID, pc.pcOpts.messageListener, threadPool, pc.cli, pc.pcOpts.enableFifoConsumeAccelerator)
 	default:
@@ -557,7 +560,7 @@ func (pc *defaultPushConsumer) GracefulStop() error {
 }
 
 func (pc *defaultPushConsumer) waitingReceiveRequestFinished() error {
-	maxWaitingTime := pc.pcSettings.GetRequestTimeout() + pc.pcSettings.longPollingTimeout
+	maxWaitingTime := pc.pcSettings.GetRequestTimeout() + pc.pcSettings.pollingTimeout()
 	endTime := time.Now().Add(maxWaitingTime)
 	defer func() {
 		if err := recover(); err != nil {

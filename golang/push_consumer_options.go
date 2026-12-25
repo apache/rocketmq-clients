@@ -23,6 +23,7 @@ import (
 	"time"
 
 	v2 "github.com/apache/rocketmq-clients/golang/v5/protocol/v2"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -174,6 +175,7 @@ func WithPushEnableFifoConsumeAccelerator(enableFifoConsumeAccelerator bool) Pus
 var _ = ClientSettings(&pushConsumerSettings{})
 
 type pushConsumerSettings struct {
+	mu             sync.RWMutex
 	clientId       string
 	endpoints      *v2.Endpoints
 	clientType     v2.ClientType
@@ -210,6 +212,8 @@ func (pc *pushConsumerSettings) GetRequestTimeout() time.Duration {
 
 // GetRetryPolicy implements ClientSettings
 func (pc *pushConsumerSettings) GetRetryPolicy() *v2.RetryPolicy {
+	pc.mu.RLock()
+	defer pc.mu.RUnlock()
 	return pc.retryPolicy
 }
 
@@ -223,34 +227,28 @@ func (pc *pushConsumerSettings) applySettingsCommand(settings *v2.Settings) erro
 	if !ok {
 		return fmt.Errorf("[bug] Issued settings not match with the client type, clientId=%v, clientType=%v", pc.GetClientID(), pc.GetClientType())
 	}
+	if v == nil || v.Subscription == nil {
+		return fmt.Errorf("missing subscription")
+	}
+	policy := settings.GetBackoffPolicy()
+	if policy.GetExponentialBackoff() == nil && policy.GetCustomizedBackoff() == nil {
+		return fmt.Errorf("missing or invalid backoff policy")
+	}
+	// Publish an immutable policy: readers use it after releasing the lock.
+	next := proto.Clone(policy).(*v2.RetryPolicy)
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
 	pc.isFifo = v.Subscription.GetFifo()
 	pc.receiveBatchSize = v.Subscription.GetReceiveBatchSize()
 	pc.longPollingTimeout = v.Subscription.GetLongPollingTimeout().AsDuration()
-
-	backoffPolicy := settings.GetBackoffPolicy()
-	if backoffPolicy != nil {
-		pc.retryPolicy.MaxAttempts = backoffPolicy.MaxAttempts
-		if exponentialBackoff := backoffPolicy.GetExponentialBackoff(); exponentialBackoff != nil {
-			pc.retryPolicy.Strategy = &v2.RetryPolicy_ExponentialBackoff{
-				ExponentialBackoff: &v2.ExponentialBackoff{
-					Max:        exponentialBackoff.GetMax(),
-					Initial:    exponentialBackoff.GetInitial(),
-					Multiplier: exponentialBackoff.GetMultiplier(),
-				},
-			}
-		} else if customizedBackoff := backoffPolicy.GetCustomizedBackoff(); customizedBackoff != nil {
-			pc.retryPolicy.Strategy = &v2.RetryPolicy_CustomizedBackoff{
-				CustomizedBackoff: &v2.CustomizedBackoff{
-					Next: customizedBackoff.GetNext(),
-				},
-			}
-		} else {
-			return fmt.Errorf("onSettingsCommand err = unrecognized backoff policy strategy")
-		}
-	} else {
-		return fmt.Errorf("onSettingsCommand err = backoffPolicy is nil")
-	}
+	pc.retryPolicy = next
 	return nil
+}
+
+func (pc *pushConsumerSettings) pollingTimeout() time.Duration {
+	pc.mu.RLock()
+	defer pc.mu.RUnlock()
+	return pc.longPollingTimeout
 }
 
 // toProtobuf implements ClientSettings
@@ -285,7 +283,7 @@ func (pc *pushConsumerSettings) toProtobuf() *v2.Settings {
 		Subscription: &v2.Subscription{
 			Group:              pc.groupName,
 			Subscriptions:      subscriptions,
-			LongPollingTimeout: durationpb.New(pc.longPollingTimeout),
+			LongPollingTimeout: durationpb.New(pc.pollingTimeout()),
 		},
 	}
 	settings := &v2.Settings{
