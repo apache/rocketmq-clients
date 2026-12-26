@@ -272,7 +272,7 @@ class Message:
             raise IllegalArgumentException("lite_topic and message_group should not be set at same time.")
         if self.__delivery_timestamp:
             raise IllegalArgumentException("lite_topic and delivery_timestamp should not be set at same time.")
-        if self.__priority:
+        if self.__priority is not None:
             raise IllegalArgumentException("lite_topic and priority should not be set at same time.")
         self.__lite_topic = lite_topic
 
@@ -308,7 +308,7 @@ class Message:
             raise IllegalArgumentException("message_group and delivery_timestamp should not be set at same time.")
         if self.__lite_topic:
             raise IllegalArgumentException("message_group and lite_topic should not be set at same time.")
-        if self.__priority:
+        if self.__priority is not None:
             raise IllegalArgumentException("message_group and priority should not be set at same time.")
         self.__message_group = message_group
 
@@ -318,7 +318,7 @@ class Message:
             raise IllegalArgumentException("delivery_timestamp and message_group should not be set at same time.")
         if self.__lite_topic:
             raise IllegalArgumentException("delivery_timestamp and lite_topic should not be set at same time.")
-        if self.__priority:
+        if self.__priority is not None:
             raise IllegalArgumentException("delivery_timestamp and priority should not be set at same time.")
         self.__delivery_timestamp = delivery_timestamp
 
