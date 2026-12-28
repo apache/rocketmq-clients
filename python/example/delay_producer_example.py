@@ -37,7 +37,7 @@ if __name__ == '__main__':
             # secondary classifier of message besides topic
             msg.tag = "rocketmq-send-delay-message"
             # delay 10 seconds
-            msg.delivery_timestamp = int(time.time()) + 10
+            msg.delivery_timestamp = int(time.time() * 1000) + 10 * 1000
             res = producer.send(msg)
             print(f"{producer} send message success. {res}")
             producer.shutdown()

@@ -70,15 +70,44 @@ class TestProducer(unittest.TestCase):
         producer.startup()
 
         message = TestBase.fake_send_message(TestBase.FAKE_TOPIC_0)
-        message.delivery_timestamp = Misc.current_mills() + 60_000  # delay 60 seconds
+        message.delivery_timestamp = 1_900_000_000_123
         result = producer.send(message)
         self.assertIsInstance(result, SendReceipt)
         self.assertEqual(message.message_type, MessageType.DELAY)
+        request = mock_send_message_async.call_args[0][1]
+        timestamp = request.messages[0].system_properties.delivery_timestamp
+        self.assertEqual(Misc.to_mills(timestamp), 1_900_000_000_123)
 
         producer.shutdown()
         mock_start_scheduler.assert_called_once()
         mock_select_send_queue.assert_called_once()
         mock_send_message_async.assert_called_once()
+
+    @patch.object(
+        Producer,
+        "_Producer__select_send_queue",
+        return_value=TestBase.fake_queue(TestBase.FAKE_TOPIC_0),
+    )
+    @patch.object(RpcClient, "send_message_async")
+    @patch.object(Client, "_Client__start_scheduler", return_value=None)
+    def test_send_delay_message_with_seconds(
+        self, mock_start_scheduler, mock_send_message_async, mock_select_send_queue
+    ):
+        future = Future()
+        future.set_result(TestBase.fake_send_success_response())
+        mock_send_message_async.return_value = future
+
+        producer = Producer(TestBase.fake_client_config())
+        producer.startup()
+
+        message = TestBase.fake_send_message(TestBase.FAKE_TOPIC_0)
+        message.delivery_timestamp = 1_900_000_000
+        producer.send(message)
+        request = mock_send_message_async.call_args[0][1]
+        timestamp = request.messages[0].system_properties.delivery_timestamp
+        self.assertEqual(Misc.to_mills(timestamp), 1_900_000_000_000)
+
+        producer.shutdown()
 
     @patch.object(
         Producer,
