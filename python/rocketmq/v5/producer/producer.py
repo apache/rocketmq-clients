@@ -694,9 +694,16 @@ class Producer(Client):
         if message.message_group:
             msg.system_properties.message_group = message.message_group
         if message.delivery_timestamp:
-            msg.system_properties.delivery_timestamp.seconds = (
-                message.delivery_timestamp
-            )
+            if message.delivery_timestamp < 10 ** 11:
+                # Seconds, as earlier versions of the delay example passed.
+                # In milliseconds such a value would be before March 1973.
+                msg.system_properties.delivery_timestamp.FromSeconds(
+                    message.delivery_timestamp
+                )
+            else:
+                msg.system_properties.delivery_timestamp.FromMilliseconds(
+                    message.delivery_timestamp
+                )
         return req
 
     def __send_message_type(self, message: Message, is_transaction=False):
