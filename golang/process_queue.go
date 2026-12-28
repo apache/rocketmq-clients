@@ -367,7 +367,7 @@ func (dpq *defaultProcessQueue) drop() {
 }
 
 func (dpq *defaultProcessQueue) expired() bool {
-	longPollingTimeout := dpq.consumer.pcSettings.longPollingTimeout
+	longPollingTimeout := dpq.consumer.pcSettings.pollingTimeout()
 	requestTimeout := dpq.consumer.pcSettings.requestTimeout
 	maxIdleDuration := ((longPollingTimeout + requestTimeout) * 3).Nanoseconds()
 	idleDuration := time.Now().UnixNano() - dpq.activityNanoTime.Load()
@@ -449,7 +449,7 @@ func (dpq *defaultProcessQueue) receiveMessageImmediatelyWithAttemptId(attemptId
 
 	endpoints := dpq.mq.Broker.Endpoints
 	batchSize := dpq.getReceptionBatchSize()
-	longPollingTimeout := dpq.consumer.pcSettings.longPollingTimeout
+	longPollingTimeout := dpq.consumer.receivePollingTimeout()
 	request := dpq.consumer.pushConsumerExtension.WrapReceiveMessageRequest(int(batchSize), dpq.mq, dpq.filterExpression, longPollingTimeout)
 	// The process queue owns the attempt id, so a retry carries the same id the server may already have served.
 	request.AttemptId = &attemptId
@@ -457,19 +457,20 @@ func (dpq *defaultProcessQueue) receiveMessageImmediatelyWithAttemptId(attemptId
 	startTime := time.Now()
 	dpq.activityNanoTime.Store(startTime.UnixNano())
 
-	// Intercept before message reception.
-	dpq.consumer.cli.doBefore(MessageHookPoints_RECEIVE, make([]*MessageCommon, 0))
+	if !dpq.consumer.beginReceive() {
+		return
+	}
 
 	timeout := longPollingTimeout + dpq.consumer.cli.opts.timeout
 	go func() {
-		mvs, err := dpq.consumer.receiveMessage(context.TODO(), request, dpq.mq, timeout)
+		mvs, err := dpq.consumer.receiveMessage(context.Background(), request, dpq.mq, timeout)
 		duration := time.Since(startTime)
 		if err == nil {
 			messageCommons := make([]*MessageCommon, 0, len(mvs))
 			for _, mv := range mvs {
 				messageCommons = append(messageCommons, mv.GetMessageCommon())
 			}
-			dpq.consumer.cli.doAfter(MessageHookPoints_RECEIVE, messageCommons, duration, MessageHookPointsStatus_OK)
+			defer dpq.consumer.cli.doAfter(MessageHookPoints_RECEIVE, messageCommons, duration, MessageHookPointsStatus_OK)
 			dpq.onReceiveMessageResult(mvs, request.GetAttemptId())
 		} else {
 			// Keep the attempt id until messages are received, since the server may have
@@ -501,6 +502,8 @@ func (dpq *defaultProcessQueue) receiveMessageImmediatelyWithAttemptId(attemptId
 func (dpq *defaultProcessQueue) getReceptionBatchSize() int32 {
 	bufferSize := float64(dpq.consumer.cacheMessageCountThresholdPerQueue() - dpq.cachedMessagesNums.Load())
 	bufferSize = math.Max(float64(bufferSize), 1)
+	dpq.consumer.pcSettings.mu.RLock()
+	defer dpq.consumer.pcSettings.mu.RUnlock()
 	return int32(math.Min(bufferSize, float64(dpq.consumer.pcSettings.receiveBatchSize)))
 }
 
@@ -517,6 +520,9 @@ func (dpq *defaultProcessQueue) onReceiveMessageException(t any, attemptId strin
 }
 
 func (dpq *defaultProcessQueue) receiveMessageLater(duration time.Duration, attemptId string) {
+	if dpq.consumer.stopping.Load() {
+		return
+	}
 	time.AfterFunc(duration, func() {
 		defer func() {
 			if err := recover(); err != nil {
