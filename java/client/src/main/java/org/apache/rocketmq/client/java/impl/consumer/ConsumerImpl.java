@@ -30,6 +30,7 @@ import apache.rocketmq.v2.NotifyClientTerminationRequest;
 import apache.rocketmq.v2.ReceiveMessageRequest;
 import apache.rocketmq.v2.ReceiveMessageResponse;
 import apache.rocketmq.v2.Status;
+import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -124,20 +125,24 @@ public abstract class ConsumerImpl extends ClientImpl {
         }
     }
 
-    private AckMessageRequest wrapAckMessageRequest(MessageViewImpl messageView) {
+    private AckMessageRequest wrapAckMessageRequest(List<MessageViewImpl> messageViews) {
         final apache.rocketmq.v2.Resource topicResource = apache.rocketmq.v2.Resource.newBuilder()
             .setResourceNamespace(clientConfiguration.getNamespace())
-            .setName(messageView.getTopic())
+            .setName(messageViews.get(0).getTopic())
             .build();
-        final AckMessageEntry.Builder builder = AckMessageEntry.newBuilder()
-            .setMessageId(messageView.getMessageId().toString())
-            .setReceiptHandle(messageView.getReceiptHandle());
-        if (isLiteConsumer()) {
-            messageView.getLiteTopic().ifPresent(builder::setLiteTopic);
+        final AckMessageRequest.Builder request = AckMessageRequest.newBuilder()
+            .setGroup(getProtobufGroup())
+            .setTopic(topicResource);
+        for (MessageViewImpl messageView : messageViews) {
+            final AckMessageEntry.Builder entry = AckMessageEntry.newBuilder()
+                .setMessageId(messageView.getMessageId().toString())
+                .setReceiptHandle(messageView.getReceiptHandle());
+            if (isLiteConsumer()) {
+                messageView.getLiteTopic().ifPresent(entry::setLiteTopic);
+            }
+            request.addEntries(entry);
         }
-        final AckMessageEntry entry = builder.build();
-        return AckMessageRequest.newBuilder().setGroup(getProtobufGroup()).setTopic(topicResource)
-            .addEntries(entry).build();
+        return request.build();
     }
 
     protected ChangeInvisibleDurationRequest wrapChangeInvisibleDuration(MessageViewImpl messageView,
@@ -161,13 +166,18 @@ public abstract class ConsumerImpl extends ClientImpl {
     }
 
     protected RpcFuture<AckMessageRequest, AckMessageResponse> ackMessage(MessageViewImpl messageView) {
-        final Endpoints endpoints = messageView.getEndpoints();
+        return ackMessages(Collections.singletonList(messageView));
+    }
+
+    RpcFuture<AckMessageRequest, AckMessageResponse> ackMessages(List<MessageViewImpl> messageViews) {
+        final Endpoints endpoints = messageViews.get(0).getEndpoints();
         RpcFuture<AckMessageRequest, AckMessageResponse> future;
-        final List<GeneralMessage> generalMessages = Collections.singletonList(new GeneralMessageImpl(messageView));
+        final List<GeneralMessage> generalMessages = messageViews.stream().map(GeneralMessageImpl::new)
+            .collect(ImmutableList.toImmutableList());
         final MessageInterceptorContextImpl context = new MessageInterceptorContextImpl(MessageHookPoints.ACK);
         doBefore(context, generalMessages);
         try {
-            final AckMessageRequest request = wrapAckMessageRequest(messageView);
+            final AckMessageRequest request = wrapAckMessageRequest(messageViews);
             final Duration requestTimeout = clientConfiguration.getRequestTimeout();
             future = this.getClientManager().ackMessage(endpoints, request, requestTimeout);
         } catch (Throwable t) {

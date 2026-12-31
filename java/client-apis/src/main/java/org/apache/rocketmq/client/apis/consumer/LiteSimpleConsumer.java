@@ -110,6 +110,38 @@ public interface LiteSimpleConsumer extends Closeable {
     CompletableFuture<Void> ackAsync(MessageView messageView);
 
     /**
+     * Ack a batch of lite messages to server synchronously, server commits these messages.
+     *
+     * <p>The contract is the same as {@link #batchAckAsync(List)}, except that this method blocks the calling
+     * thread and parses the response on it, without occupying the client callback executor.
+     *
+     * @param messageViews the lite messages to ack.
+     * @return the result of each message, in the order of the given messages.
+     * @throws ClientException if the request fails or the response cannot be matched to the request.
+     */
+    List<AckMessageResult> batchAck(List<MessageView> messageViews) throws ClientException;
+
+    /**
+     * Ack a batch of lite messages to server asynchronously within a single request.
+     *
+     * <p>All messages must share the same topic and ack endpoints and each must carry a lite topic. The client
+     * neither splits the batch nor retries it, and duplicated message views are acknowledged as they are.
+     *
+     * <p>Failed and succeeded entries are returned together, and the batch is not acknowledged atomically. The
+     * future completes exceptionally on invalid input (unchecked {@link IllegalArgumentException} or
+     * {@link IllegalStateException}), on request failure, or when response entries cannot be matched to request
+     * entries by message id. The last case returns no result, so the whole batch must not be resent: the
+     * acknowledged entries would be rejected as invalid receipt handles.
+     *
+     * <p>The future completes on the same internal client executor as {@link #ackAsync(MessageView)}, so avoid
+     * blocking operations in callbacks chained onto it.
+     *
+     * @param messageViews the lite messages to ack.
+     * @return future of the result of each message, in the order of the given messages.
+     */
+    CompletableFuture<List<AckMessageResult>> batchAckAsync(List<MessageView> messageViews);
+
+    /**
      * Changes the invisible duration of a specified message synchronously.
      *
      * <p> The origin invisible duration for a message decide by ack request.
